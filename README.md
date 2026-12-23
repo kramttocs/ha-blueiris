@@ -26,6 +26,8 @@ This integration allows Home Assistant to interact with your Blue Iris server, p
 📄 **Manual**  
 [docs/bi-manual.md](https://github.com/kramttocs/ha-blueiris/blob/main/docs/bi-manual.md)
 
+📄 **Development:** [DEVELOPMENT.md](DEVELOPMENT.md)
+
 ---
 
 # Table of Contents

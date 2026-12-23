@@ -1,0 +1,31 @@
+name: Lint
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+
+      - name: Install dependencies
+        run: uv sync --locked
+
+      # Runs before ruff so its errors are in the log even when ruff fails.
+      # Non-blocking until the existing type errors are resolved.
+      - name: Run mypy (strict typing)
+        run: uv run --locked mypy
+        continue-on-error: true
+        timeout-minutes: 10
+
+      - name: Run ruff check
+        run: uv run --locked ruff check custom_components/ tests/

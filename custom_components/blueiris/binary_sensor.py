@@ -16,7 +16,6 @@ from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from .coordinator import BlueIrisData, BlueIrisDataUpdateCoordinator
-from .helpers.mqtt import mqtt_key, topic_for_camera
 from .helpers.const import (
     AI_ANIMAL_MOTION,
     AI_MOTION_TYPES,
@@ -33,9 +32,19 @@ from .helpers.const import (
     SENSOR_EXTERNAL_NAME,
     SENSOR_MOTION_NAME,
 )
-from .helpers.device import camera_device_info, server_device_info, server_device_name, camera_model
-from .helpers.entity import base_name, is_allowed, is_explicitly_enabled, unique_id_binary_sensor
-
+from .helpers.device import (
+    camera_device_info,
+    camera_model,
+    server_device_info,
+    server_device_name,
+)
+from .helpers.entity import (
+    base_name,
+    is_allowed,
+    is_explicitly_enabled,
+    unique_id_binary_sensor,
+)
+from .helpers.mqtt import mqtt_key, topic_for_camera
 
 AI_DISPLAY_NAMES: Final[dict[str, str]] = {
     AI_PERSON_MOTION: "Motion Person",

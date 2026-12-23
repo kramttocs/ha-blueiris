@@ -5,15 +5,19 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Final
 
-from homeassistant.components.update import UpdateEntity, UpdateEntityDescription, UpdateEntityFeature
+from homeassistant.components.update import (
+    UpdateEntity,
+    UpdateEntityDescription,
+    UpdateEntityFeature,
+)
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from .coordinator import BlueIrisData, BlueIrisDataUpdateCoordinator
-from .helpers.device import server_device_info
 from .helpers.const import DOMAIN
+from .helpers.device import server_device_info
 
 
 @dataclass(frozen=True, kw_only=True)

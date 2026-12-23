@@ -10,21 +10,21 @@ from urllib.parse import urlencode
 from homeassistant.components.camera import Camera, CameraEntityFeature
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant, callback
-from homeassistant.helpers.update_coordinator import CoordinatorEntity
 from homeassistant.helpers.device_registry import DeviceInfo
+from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from .coordinator import BlueIrisData, BlueIrisDataUpdateCoordinator
-from .helpers.device import camera_device_info, camera_model
-from .helpers.entity import base_name, is_allowed, unique_id_camera
 from .helpers.const import (
-    DOMAIN,
-    DOMAIN_STREAM,
-    STREAM_VIDEO,
-    STREAM_TYPE_H264,
-    STREAM_TYPE_H264_TS,
     DEFAULT_CONTENT_TYPE,
     DEFAULT_STREAM_TYPE,
+    DOMAIN,
+    DOMAIN_STREAM,
+    STREAM_TYPE_H264,
+    STREAM_TYPE_H264_TS,
+    STREAM_VIDEO,
 )
+from .helpers.device import camera_device_info, camera_model
+from .helpers.entity import base_name, is_allowed, unique_id_camera
 
 _LOGGER = logging.getLogger(__name__)
 ALLOWED_COMPLEX_KEYS: Final[set[str]] = {"group", "rects"}

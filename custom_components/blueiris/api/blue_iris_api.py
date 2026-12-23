@@ -10,29 +10,27 @@ from urllib.parse import quote
 
 import aiohttp
 from aiohttp import ClientSession, ClientTimeout
-
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.aiohttp_client import async_create_clientsession
-
-from ..models.camera_data import CameraData
 
 from ..helpers.const import (
     BI_ATTR_AUDIO,
     BI_ATTR_GROUP,
     BI_ATTR_ID,
+    BI_ATTR_IS_ACTIVE,
+    BI_ATTR_IS_ENABLED,
     BI_ATTR_IS_ONLINE,
     BI_ATTR_NAME,
+    BI_ATTR_SYSTEM_NAME,
     BI_ATTR_TYPE,
     BI_CAMERA_TYPE_GENERIC,
     BI_CAMERA_TYPE_GROUP,
-    BI_CAMERA_TYPE_SYSTEM,
     BI_CAMERA_TYPE_GROUP_LABEL,
-    SYSTEM_CAMERA_ID,
-    BI_ATTR_SYSTEM_NAME,
-    BI_ATTR_IS_ENABLED,
-    BI_ATTR_IS_ACTIVE,
+    BI_CAMERA_TYPE_SYSTEM,
     DEFAULT_STREAM_TYPE,
+    SYSTEM_CAMERA_ID,
 )
+from ..models.camera_data import CameraData
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -444,7 +442,7 @@ class BlueIrisApi:
                             self.is_logged_in = False
                             self.session_id = None
                             await self.login()
-                        except Exception:  # noqa: BLE001
+                        except Exception:
                             _LOGGER.debug(
                                 "Re-authentication failed while fetching snapshot for %s",
                                 camera_id,
@@ -478,7 +476,7 @@ class BlueIrisApi:
                     resp.raise_for_status()
                     return await resp.read()
 
-            except asyncio.TimeoutError:
+            except TimeoutError:
                 _LOGGER.debug("Timeout fetching camera image for %s", camera_id)
                 return None
 
@@ -486,7 +484,7 @@ class BlueIrisApi:
                 _LOGGER.debug("Transport error fetching camera image for %s: %s", camera_id, err)
                 return None
 
-            except Exception:  # noqa: BLE001
+            except Exception:
                 _LOGGER.debug("Unexpected error fetching camera image for %s", camera_id, exc_info=True)
                 return None
 
@@ -641,7 +639,7 @@ class BlueIrisApi:
                             self.is_logged_in = False
                             self.session_id = None
                             await self.login()
-                        except Exception:  # noqa: BLE001
+                        except Exception:
                             _LOGGER.debug(
                                 "Re-authentication failed while fetching alert image %s",
                                 alert_ref,
@@ -669,7 +667,7 @@ class BlueIrisApi:
                     resp.raise_for_status()
                     return await resp.read()
 
-            except asyncio.TimeoutError:
+            except TimeoutError:
                 _LOGGER.debug("Timeout fetching alert image for %s", alert_ref)
                 return None
 
@@ -681,7 +679,7 @@ class BlueIrisApi:
                 )
                 return None
 
-            except Exception:  # noqa: BLE001
+            except Exception:
                 _LOGGER.debug(
                     "Unexpected error fetching alert image for %s",
                     alert_ref,

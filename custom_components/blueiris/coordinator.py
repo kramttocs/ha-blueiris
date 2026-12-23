@@ -63,9 +63,8 @@ from .helpers.const import (
     SCAN_INTERVAL,
     SENSOR_MOTION_NAME,
 )
-from .models.camera_data import CameraData
 from .helpers.mqtt import mqtt_key, parse_topic, subscription_topic
-
+from .models.camera_data import CameraData
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -701,7 +700,7 @@ class BlueIrisDataUpdateCoordinator(DataUpdateCoordinator[BlueIrisData]):
         except JSONDecodeError:
             _LOGGER.debug("Ignoring non-JSON MQTT payload topic=%s payload=%r", message.topic, text)
             return
-        except Exception:  # noqa: BLE001
+        except Exception:
             _LOGGER.exception("Failed decoding MQTT payload topic=%s payload=%r", message.topic, text)
             return
 
@@ -794,7 +793,7 @@ class BlueIrisDataUpdateCoordinator(DataUpdateCoordinator[BlueIrisData]):
         try:
             try:
                 status = await self.api.fetch_status()
-            except Exception as err:
+            except Exception as err:  # noqa: BLE001
                 _LOGGER.warning("Blue Iris status fetch failed (%r); retrying once...", err)
                 await asyncio.sleep(0.5)
                 try:

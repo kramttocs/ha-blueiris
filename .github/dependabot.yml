@@ -1,0 +1,16 @@
+version: 2
+updates:
+  - package-ecosystem: "uv"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    ignore:
+      # Home Assistant and the test harness dictate these versions. They move
+      # when the harness does.
+      - dependency-name: "pytest"
+      - dependency-name: "PyTurboJPEG"
+
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"

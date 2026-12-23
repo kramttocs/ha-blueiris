@@ -6,13 +6,8 @@ import logging
 from typing import Any
 
 import voluptuous as vol
-
 from homeassistant import config_entries
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.core import HomeAssistant, callback
-from homeassistant.data_entry_flow import FlowResult
-from homeassistant.helpers import config_validation as cv
-from homeassistant.helpers import selector
 from homeassistant.const import (
     CONF_HOST,
     CONF_PASSWORD,
@@ -21,38 +16,42 @@ from homeassistant.const import (
     CONF_USERNAME,
     CONF_VERIFY_SSL,
 )
+from homeassistant.core import HomeAssistant, callback
+from homeassistant.data_entry_flow import FlowResult
+from homeassistant.helpers import config_validation as cv
+from homeassistant.helpers import selector
 
 from .api.blue_iris_api import BlueIrisApi, BlueIrisConfig
 from .helpers.const import (
-    DOMAIN,
-    DEFAULT_NAME,
-    DEFAULT_PORT,
-    CONF_LOG_LEVEL,
-    LOG_LEVEL_DEFAULT,
-    CONF_ALLOWED_CAMERA,
-    CONF_ALLOWED_PROFILE,
-    CONF_ALLOWED_SCHEDULE,
-    CONF_ALLOWED_MOTION_SENSOR,
+    AI_LABELS_HELP,
+    BI_CAMERA_TYPE_GENERIC,
+    BI_CAMERA_TYPE_GROUP,
+    BI_CAMERA_TYPE_SYSTEM,
+    CONF_AI_ANIMAL_LABELS,
+    CONF_AI_PERSON_LABELS,
+    CONF_AI_VEHICLE_LABELS,
     CONF_ALLOWED_AUDIO_SENSOR,
+    CONF_ALLOWED_CAMERA,
     CONF_ALLOWED_CONNECTIVITY_SENSOR,
     CONF_ALLOWED_DIO_SENSOR,
     CONF_ALLOWED_EXTERNAL_SENSOR,
-    CONF_AI_PERSON_LABELS,
-    CONF_AI_VEHICLE_LABELS,
-    CONF_AI_ANIMAL_LABELS,
-    DEFAULT_PERSON_LABELS,
-    DEFAULT_VEHICLE_LABELS,
-    DEFAULT_ANIMAL_LABELS,
-    CONF_STREAM_TYPE,
-    DEFAULT_STREAM_TYPE,    
-    STREAM_VIDEO,
-    CONF_SUPPORT_STREAM,
+    CONF_ALLOWED_MOTION_SENSOR,
+    CONF_ALLOWED_PROFILE,
+    CONF_ALLOWED_SCHEDULE,
     CONF_HOLD_PROFILE_CHANGES,
+    CONF_LOG_LEVEL,
+    CONF_STREAM_TYPE,
+    CONF_SUPPORT_STREAM,
+    DEFAULT_ANIMAL_LABELS,
     DEFAULT_HOLD_PROFILE_CHANGES,
-    BI_CAMERA_TYPE_GROUP,
-    BI_CAMERA_TYPE_SYSTEM,
-    BI_CAMERA_TYPE_GENERIC,
-    AI_LABELS_HELP
+    DEFAULT_NAME,
+    DEFAULT_PERSON_LABELS,
+    DEFAULT_PORT,
+    DEFAULT_STREAM_TYPE,
+    DEFAULT_VEHICLE_LABELS,
+    DOMAIN,
+    LOG_LEVEL_DEFAULT,
+    STREAM_VIDEO,
 )
 
 _LOGGER = logging.getLogger(__name__)
@@ -286,7 +285,7 @@ async def _async_validate_connection(
     finally:
         try:
             await api.async_close()
-        except Exception:  # noqa: BLE001
+        except Exception:  # noqa: BLE001, S110
             pass
 
 
@@ -376,7 +375,7 @@ class BlueIrisConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             finally:
                 try:
                     await api.async_close()
-                except Exception:
+                except Exception:  # noqa: BLE001, S110
                     pass
 
         return self.async_show_form(step_id="user", data_schema=USER_STEP_SCHEMA, errors=errors)
@@ -484,7 +483,7 @@ class BlueIrisConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                 try:
                     if api is not None:
                         await api.async_close()
-                except Exception:
+                except Exception:  # noqa: BLE001, S110
                     pass
 
         defaults = {
@@ -672,7 +671,7 @@ class BlueIrisOptionsFlow(config_entries.OptionsFlow):
                 try:
                     if api is not None:
                         await api.async_close()
-                except Exception:
+                except Exception:  # noqa: BLE001, S110
                     pass
 
         options = self.config_entry.options

@@ -1,0 +1,25 @@
+# Every hook only inspects: none may rewrite a file.
+repos:
+  - repo: local
+    hooks:
+      # The lint workflow's command. ruff comes from uv.lock, and --locked fails
+      # on a stale lock, as CI does.
+      - id: ruff-check
+        name: ruff check
+        entry: uv run --locked ruff check custom_components/ tests/
+        language: system
+        pass_filenames: false
+        always_run: true
+
+  - repo: https://github.com/pre-commit/pre-commit-hooks
+    rev: v6.0.0
+    hooks:
+      - id: check-yaml
+      - id: check-json
+      - id: check-toml
+      - id: check-added-large-files
+        exclude: ^uv\.lock$
+      # Without the argument it reads no file outside a merge or rebase, which
+      # misses markers left by a stash pop or a cherry-pick.
+      - id: check-merge-conflict
+        args: [--assume-in-merge]
