@@ -28,4 +28,4 @@ jobs:
         timeout-minutes: 10
 
       - name: Run ruff check
-        run: uv run --locked ruff check custom_components/
+        run: uv run --locked ruff check custom_components/ tests/

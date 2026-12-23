@@ -22,3 +22,4 @@ ignore = [
 # than inline so the line stays unchanged and code scanning does not see it as new.
 # S324 is the MD5 use; UP012 is the explicit "utf-8" on the same line.
 "custom_components/blueiris/api/blue_iris_api.py" = ["S324", "UP012"]
+"tests/**" = ["S101"]
