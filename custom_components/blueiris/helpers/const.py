@@ -11,7 +11,7 @@ from homeassistant.const import Platform
 DOMAIN: Final[str] = "blueiris"
 DEFAULT_NAME: Final[str] = "BlueIris"
 DEFAULT_PORT: Final[int] = 81
-DEFAULT_VERSION: Final[str] = "0.0.0.0"
+DEFAULT_VERSION: Final[str] = "0.0.0.0"  # noqa: S104 - a version, not a bind address
 
 CONF_LOG_LEVEL: Final[str] = "log_level"
 LOG_LEVEL_DEFAULT: Final[str] = "Default"

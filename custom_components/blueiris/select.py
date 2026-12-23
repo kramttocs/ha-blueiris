@@ -28,7 +28,6 @@ from .helpers.entity import (
     unique_id_schedule,
 )
 
-
 PROFILE_DESCRIPTION = SelectEntityDescription(
     key="profile",
     icon=PROFILE_ICON,

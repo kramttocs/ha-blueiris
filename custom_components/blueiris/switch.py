@@ -3,26 +3,25 @@
 from __future__ import annotations
 
 from typing import Any
+
 from homeassistant.components.switch import SwitchEntity, SwitchEntityDescription
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.device_registry import DeviceInfo
-from homeassistant.helpers.update_coordinator import CoordinatorEntity
 from homeassistant.helpers.entity import EntityCategory
+from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from .coordinator import BlueIrisData, BlueIrisDataUpdateCoordinator
-from .helpers.const import (   
-    DEFAULT_VERSION,
-    DOMAIN,    
+from .helpers.const import (
     CONF_HOLD_PROFILE_CHANGES,
+    DATA_SKIP_OPTIONS_RELOAD,
     DEFAULT_HOLD_PROFILE_CHANGES,
+    DEFAULT_VERSION,
+    DOMAIN,
     HOLD_PROFILE_CHANGES_ICON,
-    DATA_SKIP_OPTIONS_RELOAD
 )
 from .helpers.device import server_device_info, server_device_name
 from .helpers.entity import unique_id_hold_profile_changes
-
-
 
 HOLD_PROFILE_CHANGES_DESCRIPTION = SwitchEntityDescription(
     key="hold_profile_changes",

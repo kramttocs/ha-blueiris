@@ -1,0 +1,24 @@
+# Pinned: requires-python describes the tooling environment, so ruff must not
+# infer from it which syntax the integration should be rewritten to.
+target-version = "py312"
+
+[lint]
+select = [
+    "E",   # pycodestyle
+    "F",   # pyflakes
+    "I",   # isort
+    "S",   # flake8-bandit (security)
+    "B",   # flake8-bugbear
+    "BLE", # flake8-blind-except
+    "UP",  # pyupgrade
+    "RUF", # ruff-specific rules
+]
+ignore = [
+    "E501",  # the code is not auto-formatted, so long lines stay as written
+]
+
+[lint.per-file-ignores]
+# The MD5 login hash is required by the Blue Iris protocol. Exempted here rather
+# than inline so the line stays unchanged and code scanning does not see it as new.
+# S324 is the MD5 use; UP012 is the explicit "utf-8" on the same line.
+"custom_components/blueiris/api/blue_iris_api.py" = ["S324", "UP012"]

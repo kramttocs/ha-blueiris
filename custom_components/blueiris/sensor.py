@@ -17,8 +17,12 @@ from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.entity import EntityCategory
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
-from .coordinator import BlueIrisData, BlueIrisDataUpdateCoordinator, CameraLastMotionEvent
-from .helpers.const import DOMAIN, SENSOR_MOTION_NAME
+from .coordinator import (
+    BlueIrisData,
+    BlueIrisDataUpdateCoordinator,
+    CameraLastMotionEvent,
+)
+from .helpers.const import DOMAIN
 from .helpers.device import camera_device_info, camera_model, server_device_info
 from .helpers.entity import base_name, is_allowed
 
