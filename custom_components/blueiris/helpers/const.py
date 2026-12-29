@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from datetime import timedelta
-from typing import Final
+from typing import Final, NamedTuple
 
 from homeassistant.components.binary_sensor import BinarySensorDeviceClass
 from homeassistant.const import Platform
@@ -11,15 +11,12 @@ from homeassistant.const import Platform
 DOMAIN: Final[str] = "blueiris"
 DEFAULT_NAME: Final[str] = "BlueIris"
 DEFAULT_PORT: Final[int] = 81
-DEFAULT_VERSION: Final[str] = "0.0.0.0"
 
-CONF_LOG_LEVEL: Final[str] = "log_level"
-LOG_LEVEL_DEFAULT: Final[str] = "Default"
 
 CONF_HOLD_PROFILE_CHANGES: Final[str] = "hold_profile_changes"
+# The Blue Iris system name this entry was set up with (config entry data), to recognise the same server again.
+CONF_SYSTEM_NAME: Final[str] = "system_name"
 DEFAULT_HOLD_PROFILE_CHANGES: Final[bool] = True
-HOLD_PROFILE_CHANGES_ICON: Final[str] = "mdi:lock"
-DATA_SKIP_OPTIONS_RELOAD: Final[str] = f"{DOMAIN}_skip_options_reload_once"
 
 CONF_ALLOWED_CAMERA: Final[str] = "allowed_camera"
 CONF_ALLOWED_PROFILE: Final[str] = "allowed_profile"
@@ -29,12 +26,63 @@ CONF_ALLOWED_AUDIO_SENSOR: Final[str] = "allowed_audio_sensor"
 CONF_ALLOWED_CONNECTIVITY_SENSOR: Final[str] = "allowed_connectivity_sensor"
 CONF_ALLOWED_DIO_SENSOR: Final[str] = "allowed_dio_sensor"
 CONF_ALLOWED_EXTERNAL_SENSOR: Final[str] = "allowed_external_sensor"
+# The sensors a camera can have, in the forms' order, and the option that lists the cameras for each.
+SENSOR_MOTION_NAME: Final[str] = "Motion"
+SENSOR_AUDIO_NAME: Final[str] = "Audio"
+SENSOR_CONNECTIVITY_NAME: Final[str] = "Connectivity"
+SENSOR_DIO_NAME: Final[str] = "DIO"
+SENSOR_EXTERNAL_NAME: Final[str] = "External"
+SENSOR_OPTIONS: Final[dict[str, str]] = {
+    SENSOR_MOTION_NAME: CONF_ALLOWED_MOTION_SENSOR,
+    SENSOR_AUDIO_NAME: CONF_ALLOWED_AUDIO_SENSOR,
+    SENSOR_CONNECTIVITY_NAME: CONF_ALLOWED_CONNECTIVITY_SENSOR,
+    SENSOR_DIO_NAME: CONF_ALLOWED_DIO_SENSOR,
+    SENSOR_EXTERNAL_NAME: CONF_ALLOWED_EXTERNAL_SENSOR,
+}
+# The options that list cameras.
+CAMERA_OPTION_KEYS: Final[tuple[str, ...]] = (CONF_ALLOWED_CAMERA, *SENSOR_OPTIONS.values())
+# Options earlier versions saved that nothing reads any more.
+RETIRED_OPTIONS: Final[tuple[str, ...]] = ("log_level",)
 
 
-# AI label customization (one label per line in options UI; normalized to lowercase)
+# The AI labels of each category, normalized to lowercase.
 CONF_AI_PERSON_LABELS: Final[str] = "ai_person_labels"
 CONF_AI_VEHICLE_LABELS: Final[str] = "ai_vehicle_labels"
 CONF_AI_ANIMAL_LABELS: Final[str] = "ai_animal_labels"
+DEFAULT_PERSON_LABELS: list[str] = ["person"]
+DEFAULT_VEHICLE_LABELS: list[str] = ["bicycle", "car", "motorcycle", "bus", "train", "truck", "boat", "airplane"]
+DEFAULT_ANIMAL_LABELS: list[str] = [
+    "bird",
+    "cat",
+    "dog",
+    "horse",
+    "sheep",
+    "cow",
+    "elephant",
+    "bear",
+    "zebra",
+    "giraffe",
+]
+
+
+class AiCategory(NamedTuple):
+    """What the labels in a motion message's memo can say was seen."""
+
+    word: str
+    option: str
+    usual_labels: list[str]
+
+
+# Each category's sensor, which is also its kind of motion event.
+AI_CATEGORIES: Final[dict[str, AiCategory]] = {
+    "motion_person": AiCategory("Person", CONF_AI_PERSON_LABELS, DEFAULT_PERSON_LABELS),
+    "motion_vehicle": AiCategory("Vehicle", CONF_AI_VEHICLE_LABELS, DEFAULT_VEHICLE_LABELS),
+    "motion_animal": AiCategory("Animal", CONF_AI_ANIMAL_LABELS, DEFAULT_ANIMAL_LABELS),
+}
+AI_LABELS_HELP = (
+    "Map Blue Iris AI memo labels into the Person/Vehicle/Animal motion sensors.\n\n"
+    "Enter one or more labels per category. Matching is case-insensitive but not wildcard."
+)
 
 CONF_SUPPORT_STREAM: Final[str] = "support_stream"
 
@@ -62,147 +110,64 @@ DEFAULT_QOS: Final[int] = 0
 
 SCAN_INTERVAL = timedelta(seconds=25)
 
-DEFAULT_ICON: Final[str] = "mdi:eye-circle"
-PROFILE_ICON: Final[str] = "mdi:shield-home"
-SCHEDULE_ICON: Final[str] = "mdi:calendar-clock"
 
 SERVICE_TRIGGER_CAMERA: Final[str] = "trigger_camera"
 SERVICE_MOVE_TO_PRESET: Final[str] = "move_to_preset"
-SERVICE_RELOAD: Final[str] = "reload"
-SERVICE_RELOAD_ENTRY_ID: Final[str] = "entry_id"
 SERVICE_LATEST_MOTION_EVENT_SNAPSHOT: Final[str] = "latest_motion_event_snapshot"
 SERVICE_CURRENT_CAMERA_SNAPSHOT: Final[str] = "current_camera_snapshot"
 SERVICE_SNAPSHOT_FILENAME: Final[str] = "filename"
 SERVICE_CREATE_PUBLIC_COPY: Final[str] = "create_public_copy"
 
 
-ATTR_ADMIN_PROFILE: Final[str] = "Profile"
-ATTR_ADMIN_SCHEDULE: Final[str] = "Schedule"
-
-# System camera ids
-ATTR_SYSTEM_CAMERA_ALL_ID: Final[str] = "index"
-ATTR_SYSTEM_CAMERA_CYCLE_ID: Final[str] = "@index"
-SYSTEM_CAMERA_ID: Final[set[str]] = {ATTR_SYSTEM_CAMERA_ALL_ID, ATTR_SYSTEM_CAMERA_CYCLE_ID}
+# Blue Iris's view of all cameras. Its cycles are views too: their IDs begin with "@".
+ALL_CAMERAS_ID: Final[str] = "index"
 
 # Blue Iris API attribute keys
 BI_ATTR_NAME: Final[str] = "optionDisplay"
 BI_ATTR_ID: Final[str] = "optionValue"
 BI_ATTR_AUDIO: Final[str] = "audio"
+BI_ATTR_PTZ: Final[str] = "ptz"
 BI_ATTR_IS_ONLINE: Final[str] = "isOnline"
 BI_ATTR_IS_ENABLED: Final[str] = "isEnabled"
-BI_ATTR_IS_ACTIVE: Final[str] = "active"
 BI_ATTR_GROUP: Final[str] = "group"
 BI_ATTR_TYPE: Final[str] = "type"
 BI_ATTR_SYSTEM_NAME: Final[str] = "system name"
+BI_ATTR_NEW_VERSION: Final[str] = "newversion"
 
 # Camera type ids
+# Blue Iris's camlist `type` (0, 2, 4, 5), and the integration's own markers for what has no type of its own (< 0).
 BI_CAMERA_TYPE_GENERIC: Final[int] = -3
+BI_CAMERA_TYPE_SYSTEM: Final[int] = -2
 BI_CAMERA_TYPE_GROUP: Final[int] = -1
-BI_CAMERA_TYPE_SYSTEM: Final[int] = 0
-BI_CAMERA_TYPE_NETWORK_IP: Final[int] = 4
-BI_CAMERA_TYPE_BROADCAST: Final[int] = 5
-BI_CAMERA_TYPE_SCREEN_CAPTURE: Final[int] = 99  # not sure this exists
-BI_CAMERA_TYPE_USB_FIREWIRE_ANALOG: Final[int] = 99  # not sure this exists
-
-# Camera type labels (required by CAMERA_TYPE_MAPPING)
-BI_CAMERA_TYPE_GENERIC_LABEL: Final[str] = "Generic"
-BI_CAMERA_TYPE_SYSTEM_LABEL: Final[str] = "System"
-BI_CAMERA_TYPE_GROUP_LABEL: Final[str] = "Group"
-BI_CAMERA_TYPE_NETWORK_IP_LABEL: Final[str] = "Network IP Camera"
-BI_CAMERA_TYPE_BROADCAST_LABEL: Final[str] = "Broadcast Camera"
-BI_CAMERA_TYPE_SCREEN_CAPTURE_LABEL: Final[str] = "Screen Capture"
-BI_CAMERA_TYPE_USB_FIREWIRE_ANALOG_LABEL: Final[str] = "USB/Firewire/Analog Camera"
-
-# This is imported/used elsewhere AND depends on the label constants above
 CAMERA_TYPE_MAPPING: Final[dict[int, str]] = {
-    BI_CAMERA_TYPE_GENERIC: BI_CAMERA_TYPE_GENERIC_LABEL,
-    BI_CAMERA_TYPE_SYSTEM: BI_CAMERA_TYPE_SYSTEM_LABEL,
-    BI_CAMERA_TYPE_GROUP: BI_CAMERA_TYPE_GROUP_LABEL,
-    BI_CAMERA_TYPE_NETWORK_IP: BI_CAMERA_TYPE_NETWORK_IP_LABEL,
-    BI_CAMERA_TYPE_BROADCAST: BI_CAMERA_TYPE_BROADCAST_LABEL,
-    BI_CAMERA_TYPE_SCREEN_CAPTURE: BI_CAMERA_TYPE_SCREEN_CAPTURE_LABEL,
-    BI_CAMERA_TYPE_USB_FIREWIRE_ANALOG: BI_CAMERA_TYPE_USB_FIREWIRE_ANALOG_LABEL,
+    BI_CAMERA_TYPE_GENERIC: "Generic",
+    BI_CAMERA_TYPE_SYSTEM: "System",
+    BI_CAMERA_TYPE_GROUP: "Group",
+    0: "Screen Capture",
+    2: "USB/Firewire/Analog Camera",
+    4: "Network IP Camera",
+    5: "Broadcast Camera",
 }
-
-# Sensor names / types
-SENSOR_CONNECTIVITY_NAME: Final[str] = "Connectivity"
-SENSOR_MOTION_NAME: Final[str] = "Motion"
-SENSOR_EXTERNAL_NAME: Final[str] = "External"
-SENSOR_DIO_NAME: Final[str] = "DIO"
-SENSOR_AUDIO_NAME: Final[str] = "Audio"
-
-NEGATIVE_SENSOR_STATE: Final[list[str]] = [SENSOR_CONNECTIVITY_NAME]
-
-# AI motion types
-AI_PERSON_MOTION: Final[str] = "motion_person"
-AI_VEHICLE_MOTION: Final[str] = "motion_vehicle"
-AI_ANIMAL_MOTION: Final[str] = "motion_animal"
-AI_MOTION_TYPES: Final[tuple[str, str, str]] = (AI_PERSON_MOTION, AI_VEHICLE_MOTION, AI_ANIMAL_MOTION)
-
-# AI label defaults
-DEFAULT_PERSON_LABELS: list[str] = [
-    "person",
-]
-DEFAULT_VEHICLE_LABELS: list[str] = [
-    "bicycle",
-    "car",
-    "motorcycle",
-    "bus",
-    "train",
-    "truck",
-    "boat",
-    "airplane",
-]
-DEFAULT_ANIMAL_LABELS: list[str] = [
-    "bird",
-    "cat",
-    "dog",
-    "horse",
-    "sheep",
-    "cow",
-    "elephant",
-    "bear",
-    "zebra",
-    "giraffe",
-]
-
-AI_LABELS_HELP = (
-    "Map Blue Iris AI memo labels into the Person/Vehicle/Animal motion sensors.\n\n"
-    "Enter one or more labels per category. Matching is case-insensitive but not wildcard."
-)
-
 
 CAMERA_SENSORS: Final[dict[str, BinarySensorDeviceClass]] = {
     SENSOR_MOTION_NAME: BinarySensorDeviceClass.MOTION,
-    AI_PERSON_MOTION: BinarySensorDeviceClass.MOTION,
-    AI_VEHICLE_MOTION: BinarySensorDeviceClass.MOTION,
-    AI_ANIMAL_MOTION: BinarySensorDeviceClass.MOTION,
+    **dict.fromkeys(AI_CATEGORIES, BinarySensorDeviceClass.MOTION),
     SENSOR_CONNECTIVITY_NAME: BinarySensorDeviceClass.CONNECTIVITY,
     SENSOR_EXTERNAL_NAME: BinarySensorDeviceClass.PRESENCE,
     SENSOR_DIO_NAME: BinarySensorDeviceClass.PLUG,
     SENSOR_AUDIO_NAME: BinarySensorDeviceClass.SOUND,
 }
 
-# MQTT (native BI MQTT topic parsing)
-MQTT_MESSAGE_TRIGGER: Final[str] = "trigger"
-MQTT_MESSAGE_TYPE: Final[str] = "type"
-MQTT_MESSAGE_VALUE_UNKNOWN: Final[str] = "unknown"
-MQTT_ROOT_DEFAULT: Final[str] = "BlueIris"
-MQTT_TOPIC_STATUS_SUFFIX = "Status"
-MQTT_TOPIC_SYSTEM_SEGMENT = "System"
-
-# BI payload "type" -> your internal sensor key
-MQTT_TYPE_TO_SENSOR_KEY = {
-    "motion": SENSOR_MOTION_NAME,
-    "audio": SENSOR_AUDIO_NAME,
-    "connectivity": SENSOR_CONNECTIVITY_NAME,
-    "dio": SENSOR_DIO_NAME,
-    "external": SENSOR_EXTERNAL_NAME,
-}
+# Blue Iris's MQTT topics: BlueIris/<system name>/<camera ID, or System>/Status.
+MQTT_ROOT: Final[str] = "BlueIris"
+MQTT_STATUS: Final[str] = "Status"
+MQTT_SYSTEM: Final[str] = "System"
 
 PLATFORMS: Final[tuple[Platform, ...]] = (
     Platform.BINARY_SENSOR,
+    Platform.BUTTON,
     Platform.CAMERA,
+    Platform.EVENT,
     Platform.SELECT,
     Platform.SENSOR,
     Platform.SWITCH,

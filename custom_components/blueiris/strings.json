@@ -17,8 +17,7 @@
         "title": "Select Options",
         "description": "Choose additional integration settings.",
         "data": {
-          "log_level": "Log level",
-          "stream_type": "Stream type",
+          "stream-type": "Stream type",
           "support_stream": "Enable camera streaming",
           "allowed_camera": "Allowed cameras",
           "allowed_profile": "Allowed profiles",
@@ -31,7 +30,7 @@
         }
       },
       "server_only": {
-        "title": "Server-only configuration",
+        "title": "Server only",
         "description": "No cameras or camera-related sensors are selected. Only server-level entities will be created. You can enable cameras later in the integration options. Continue?"
       },
       "ai_labels_setup": {
@@ -45,7 +44,19 @@
       },
       "reconfigure": {
         "title": "Reconfigure Blue Iris",
-        "description": "Update the username and password used to connect to Blue Iris. Host, port, and SSL settings are unchanged.",
+        "description": "Change the address, SSL settings, username or password used to connect to Blue Iris. Leave the password empty to keep the current one. The new details are checked before they are saved, and the address must reach the same Blue Iris server.",
+        "data": {
+          "host": "Host",
+          "port": "Port",
+          "ssl": "Use SSL",
+          "verify_ssl": "Verify SSL certificate",
+          "username": "Username",
+          "password": "Password"
+        }
+      },
+      "reauth_confirm": {
+        "title": "Re-authenticate Blue Iris",
+        "description": "Blue Iris ({title}) rejected the username or password. Enter the ones it accepts now. Host, port, SSL and all other settings are unchanged.",
         "data": {
           "username": "Username",
           "password": "Password"
@@ -55,13 +66,18 @@
     "error": {
       "already_configured": "Blue Iris is already configured.",
       "cannot_connect": "Cannot connect.",
-      "camera_fetch_failed": "Connected to Blue Iris, but camera data could not be retrieved. Check the Blue Iris logs and try again.",
       "invalid_auth": "Invalid authentication.",
-      "unknown": "Unexpected error."
+      "unknown": "Unexpected error.",
+      "different_server": "That address reaches a different Blue Iris server. To use another server, add it as a new integration entry.",
+      "redirected": "That address answers with a redirect to another address. Enter the address Blue Iris itself answers on.",
+      "server_error": "Blue Iris answers with an error.",
+      "unreadable_reply": "Blue Iris's answer can't be read.",
+      "server_unnamed": "The Blue Iris server at that address doesn't report its Server Name, so it can't be checked to be the same one. Set its Server Name in Blue Iris and try again, or add it as a new integration entry."
     },
     "abort": {
       "already_configured": "Blue Iris is already configured.",
-      "reconfigure_successful": "Blue Iris configuration updated."
+      "reconfigure_successful": "Blue Iris configuration updated.",
+      "reauth_successful": "Blue Iris re-authenticated."
     }
   },
   "options": {
@@ -70,7 +86,6 @@
         "title": "Blue Iris options",
         "description": "Adjust integration options and entity selections.",
         "data": {
-          "log_level": "Log level",
           "allowed_camera": "Allowed cameras",
           "allowed_profile": "Allowed profiles",
           "allowed_schedule": "Allowed schedules",
@@ -79,7 +94,7 @@
           "allowed_connectivity_sensor": "Connectivity sensors",
           "allowed_dio_sensor": "DIO sensors",
           "allowed_external_sensor": "External sensors",
-          "stream_type": "Stream type",
+          "stream-type": "Stream type",
           "support_stream": "Enable camera streaming"
         }
       },
@@ -95,6 +110,247 @@
     },
     "error": {
       "unknown": "Unexpected error."
+    },
+    "abort": {
+      "invalid_auth": "Blue Iris rejected the username or password. Sign in again on the integration's page first.",
+      "redirected": "The Blue Iris address answers with a redirect to another address. Set that address with Reconfigure.",
+      "server_error": "Blue Iris answers with an error. Try again when it works.",
+      "unreadable_reply": "Blue Iris's answer can't be read. Try again when it works.",
+      "cannot_connect": "Cannot connect to Blue Iris. Try again."
+    }
+  },
+  "entity": {
+    "binary_sensor": {
+      "alerts": {
+        "name": "Alerts"
+      },
+      "motion": {
+        "name": "Motion"
+      },
+      "motion_person": {
+        "name": "Motion Person"
+      },
+      "motion_vehicle": {
+        "name": "Motion Vehicle"
+      },
+      "motion_animal": {
+        "name": "Motion Animal"
+      },
+      "connectivity": {
+        "name": "Connectivity"
+      },
+      "external": {
+        "name": "External"
+      },
+      "dio": {
+        "name": "DIO"
+      },
+      "audio": {
+        "name": "Audio"
+      }
+    },
+    "button": {
+      "resume_schedule": {
+        "name": "Resume Schedule"
+      }
+    },
+    "event": {
+      "motion_event": {
+        "name": "Motion Event",
+        "state_attributes": {
+          "event_type": {
+            "state": {
+              "motion": "Motion",
+              "motion_person": "Person",
+              "motion_vehicle": "Vehicle",
+              "motion_animal": "Animal",
+              "motion_multi": "Several kinds"
+            }
+          }
+        }
+      }
+    },
+    "select": {
+      "profile": {
+        "name": "Profile"
+      },
+      "schedule": {
+        "name": "Schedule"
+      }
+    },
+    "sensor": {
+      "connection_health": {
+        "name": "Connection Health",
+        "state": {
+          "connected": "Healthy",
+          "unhealthy": "Unhealthy"
+        },
+        "state_attributes": {
+          "reason": {
+            "name": "Reason",
+            "state": {
+              "reconnecting": "Reconnecting",
+              "server_unreachable": "Can't reach Blue Iris",
+              "auth_failed": "Login rejected",
+              "server_error": "Blue Iris answers with an error",
+              "unreadable_reply": "Blue Iris's answer can't be read"
+            }
+          },
+          "last_error": {
+            "name": "Last error"
+          }
+        }
+      },
+      "uptime": {
+        "name": "Uptime"
+      },
+      "last_motion_event": {
+        "name": "Last Motion Event"
+      },
+      "cpu": {
+        "name": "CPU Usage"
+      },
+      "memory_usage": {
+        "name": "Memory Usage"
+      }
+    },
+    "switch": {
+      "hold_profile_changes": {
+        "name": "Hold Profile Changes"
+      },
+      "shield": {
+        "name": "Shield"
+      }
+    },
+    "update": {
+      "software_update": {
+        "name": "Software Update"
+      }
+    }
+  },
+  "issues": {
+    "schedule_selection_review": {
+      "title": "Check the Blue Iris schedule selection ({title})",
+      "description": "The schedules this integration offers are now saved by name instead of by position. Some schedules chosen for {title} could not be matched to a Blue Iris schedule and were left out (never replaced by every schedule). Open the integration's Options, check the schedules and save; this notice then goes away."
+    },
+    "schedule_selection_waiting": {
+      "title": "Blue Iris hasn't listed its schedules yet ({title})",
+      "description": "The schedules this integration offers are now saved by name instead of by position. Blue Iris did not report the names when the integration started, so the schedules chosen for {title} are kept but not offered yet. When Blue Iris is running, reload the integration (in the menu on its page); this notice then goes away. If Blue Iris has no schedules any more, ignore it."
+    },
+    "mqtt_subscription_failed": {
+      "title": "Blue Iris can't receive MQTT events ({title})",
+      "description": "The Blue Iris integration could not subscribe to its MQTT topic, so the motion, audio, connectivity, DIO and external sensors of {title} are not updating. Check that the MQTT integration is connected to your broker. The integration retries at every poll, and this notice goes away once it succeeds."
+    },
+    "mqtt_not_set_up": {
+      "title": "Blue Iris sensors need MQTT ({title})",
+      "description": "The motion, audio, connectivity, DIO and external sensors of {title} are updated by the MQTT messages Blue Iris sends, but Home Assistant's MQTT integration is not set up, so they will not change (connectivity still follows Blue Iris's camera list every 10 minutes). Set up the MQTT integration with your broker and configure Blue Iris to send its MQTT alerts (see the integration's README); this notice goes away at the next update. If you don't want these sensors, deselect them in the integration's Options."
+    }
+  },
+  "exceptions": {
+    "action_failed": {
+      "message": "Blue Iris {action} failed for {details}"
+    },
+    "alert_image_failed": {
+      "message": "Blue Iris returned an alert for {entity_id}, but its image could not be fetched: {reason}"
+    },
+    "alert_without_image": {
+      "message": "Latest Blue Iris alert for {entity_id} did not include an image reference. Check the camera's Blue Iris alert/JPEG settings."
+    },
+    "camera_not_ptz": {
+      "message": "Blue Iris says these cameras have no PTZ: {cameras}"
+    },
+    "camera_not_reported": {
+      "message": "Blue Iris no longer lists the camera of {entity_id}"
+    },
+    "closed": {
+      "message": "The Blue Iris integration was reloaded or removed, so nothing was sent"
+    },
+    "command_not_confirmed": {
+      "message": "Blue Iris did not confirm the {action}, so it may or may not have happened. Check Blue Iris before trying again."
+    },
+    "command_reply_unreadable": {
+      "message": "Blue Iris did not confirm the {action} (its reply was unreadable), so it may or may not have happened. Check Blue Iris before trying again."
+    },
+    "hold_not_confirmed": {
+      "message": "Blue Iris changed to profile {profile} but did not confirm holding it, so the hold may or may not be in place. Check Blue Iris before trying again."
+    },
+    "hold_refused": {
+      "message": "Blue Iris changed to profile {profile} but refused to hold it: {reason}"
+    },
+    "invalid_targets": {
+      "message": "{details}"
+    },
+    "login_rejected": {
+      "message": "Blue Iris rejected the username or password. Home Assistant asks for new ones on the integration's page."
+    },
+    "no_alerts": {
+      "message": "No Blue Iris alerts found for {entity_id}. Make sure the camera has an alert in Blue Iris within the last 24 hours, then trigger a new alert and try again."
+    },
+    "no_camera_in_target": {
+      "message": "The action's target has no Blue Iris camera"
+    },
+    "no_ptz_camera_in_target": {
+      "message": "The action's target has no Blue Iris camera with PTZ"
+    },
+    "no_reply": {
+      "message": "Blue Iris could not be reached or did not answer"
+    },
+    "no_version_to_install": {
+      "message": "Blue Iris reports no version to install"
+    },
+    "not_a_camera": {
+      "message": "{entity_id} is not a Blue Iris camera entity"
+    },
+    "not_a_file_name": {
+      "message": "\"{filename}\" is not a file name"
+    },
+    "not_an_image": {
+      "message": "Blue Iris answered without a picture"
+    },
+    "not_integration_entity": {
+      "message": "{entity_id} is not a Blue Iris entity"
+    },
+    "profile_state_unknown": {
+      "message": "Blue Iris doesn't report which profile is active, so nothing was sent"
+    },
+    "redirected": {
+      "message": "The Blue Iris address answers with a redirect to another address. Set that address with Reconfigure."
+    },
+    "refused": {
+      "message": "Blue Iris refused {cmd}: {reason}"
+    },
+    "reply_unreadable": {
+      "message": "Blue Iris sent a reply the integration could not read"
+    },
+    "resume_not_confirmed": {
+      "message": "Blue Iris did not confirm that its schedule is running again. Check Blue Iris before trying again."
+    },
+    "schedule_state_unknown": {
+      "message": "Blue Iris doesn't report whether its schedule is running, so nothing was sent"
+    },
+    "server_error": {
+      "message": "Blue Iris answered with an error (HTTP {status})"
+    },
+    "server_not_loaded": {
+      "message": "The Blue Iris server of {entity_id} is not loaded"
+    },
+    "shield_not_confirmed": {
+      "message": "Blue Iris did not confirm turning the Shield {state}, so it may or may not have changed. Check Blue Iris before trying again."
+    },
+    "snapshot_failed": {
+      "message": "The current picture of {entity_id} could not be fetched: {reason}"
+    },
+    "snapshot_needs_one_camera": {
+      "message": "A snapshot needs exactly one camera; the target has {count}"
+    },
+    "snapshot_not_saved": {
+      "message": "The picture could not be saved to {path}: {error}"
+    },
+    "target_all": {
+      "message": "Name the Blue Iris cameras, their devices, areas or labels instead of 'all'"
+    },
+    "version_not_installable": {
+      "message": "Blue Iris version \"{version}\" cannot be installed by the integration"
     }
   }
 }

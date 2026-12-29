@@ -1,130 +1,87 @@
-"""Create server-level Blue Iris config switches for this entry."""
+"""Switch platform for Blue Iris: hold profile changes, and the global Shield (admin only)."""
 
 from __future__ import annotations
 
 from typing import Any
-from homeassistant.components.switch import SwitchEntity, SwitchEntityDescription
+
+from homeassistant.components.switch import SwitchEntity
 from homeassistant.config_entries import ConfigEntry
+from homeassistant.const import EntityCategory
 from homeassistant.core import HomeAssistant
-from homeassistant.helpers.device_registry import DeviceInfo
-from homeassistant.helpers.update_coordinator import CoordinatorEntity
-from homeassistant.helpers.entity import EntityCategory
+from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
-from .coordinator import BlueIrisData, BlueIrisDataUpdateCoordinator
-from .helpers.const import (   
-    DEFAULT_VERSION,
-    DOMAIN,    
-    CONF_HOLD_PROFILE_CHANGES,
-    DEFAULT_HOLD_PROFILE_CHANGES,
-    HOLD_PROFILE_CHANGES_ICON,
-    DATA_SKIP_OPTIONS_RELOAD
-)
-from .helpers.device import server_device_info, server_device_name
-from .helpers.entity import unique_id_hold_profile_changes
+from .api.blue_iris_api import SHIELD_ARMING, SHIELD_OFF, SHIELD_ON, as_int
+from .coordinator import BlueIrisDataUpdateCoordinator
+from .entity import BlueIrisAdminEntity
+from .helpers.const import CONF_HOLD_PROFILE_CHANGES, DOMAIN
+
+# Commands to Blue Iris go one at a time.
+PARALLEL_UPDATES = 1
 
 
-
-HOLD_PROFILE_CHANGES_DESCRIPTION = SwitchEntityDescription(
-    key="hold_profile_changes",
-    icon=HOLD_PROFILE_CHANGES_ICON,
-)
-
-
-async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry, async_add_entities) -> None:
+async def async_setup_entry(
+    hass: HomeAssistant, entry: ConfigEntry, async_add_entities: AddConfigEntryEntitiesCallback
+) -> None:
     """Create server-level Blue Iris config switches for this entry."""
-    coordinator: BlueIrisDataUpdateCoordinator = hass.data[DOMAIN][entry.entry_id]
-
-    data = coordinator.data
-    if data is None:
-        return
-
-    is_admin = bool(data.data.get("admin", False))
-
-    entities: list[SwitchEntity] = []
-
-    if is_admin:
-        entities.append(BlueIrisHoldProfileChangesSwitch(coordinator))       
-
-    async_add_entities(entities)
+    coordinator: BlueIrisDataUpdateCoordinator = entry.runtime_data
+    if coordinator.is_admin:
+        async_add_entities([BlueIrisHoldProfileChangesSwitch(coordinator), BlueIrisShieldSwitch(coordinator)])
 
 
-class _BaseBISwitch(CoordinatorEntity[BlueIrisData], SwitchEntity):
-    """Shared CoordinatorEntity base for Blue Iris switches."""
+class BlueIrisHoldProfileChangesSwitch(BlueIrisAdminEntity, SwitchEntity):
+    """Whether the integration holds the profiles it changes to: a saved option, not Blue Iris's own state."""
 
-    _attr_has_entity_name = True
-
-    def __init__(self, coordinator: BlueIrisDataUpdateCoordinator) -> None:
-        """Initialize the shared Blue Iris switch base class."""
-        super().__init__(coordinator)
-
-    @property
-    def device_info(self) -> DeviceInfo:
-        """Attach the switch to the Blue Iris server device in Home Assistant."""
-        data = self.coordinator.data
-        version = data.server_version if (data and data.server_version) else DEFAULT_VERSION
-
-        # Preserve existing device naming behavior for this platform ("... Server")
-        return server_device_info(
-            self.coordinator.entry.entry_id,
-            name=server_device_name(self.coordinator),
-            sw_version=version,  # Shows as Firmware in HA UI
-        )
-
-
-class BlueIrisHoldProfileChangesSwitch(_BaseBISwitch):
-    """Server-level config switch controlling whether profile changes are held."""
-
-    entity_description = HOLD_PROFILE_CHANGES_DESCRIPTION
+    _attr_translation_key = "hold_profile_changes"
     _attr_entity_category = EntityCategory.CONFIG
 
     def __init__(self, coordinator: BlueIrisDataUpdateCoordinator) -> None:
         """Initialize the hold-profile-changes config switch."""
-        super().__init__(coordinator)
-        self._attr_unique_id = unique_id_hold_profile_changes(coordinator.entry.entry_id)
-
-    @property
-    def name(self) -> str | None:
-        """Return the display name used for this server config switch."""
-        return "Hold Profile Changes"
+        super().__init__(coordinator, f"{DOMAIN}-{coordinator.entry.entry_id}-hold-profile-changes")
 
     @property
     def is_on(self) -> bool:
         """Return the saved integration setting, not the live BI lock state."""
-        return bool(self.coordinator.api.config.hold_profile_changes)
+        return self.coordinator.api.config.hold_profile_changes
 
     async def async_turn_on(self, **kwargs: Any) -> None:
         """Enable the saved 'hold profile changes' integration option."""
-        await self._async_set_enabled(True)
+        self._save(True)
 
     async def async_turn_off(self, **kwargs: Any) -> None:
         """Disable the saved 'hold profile changes' integration option."""
-        await self._async_set_enabled(False)
+        self._save(False)
 
-    async def _async_set_enabled(self, enabled: bool) -> None:
-        """Persist the hidden option without calling Blue Iris or reloading the entry."""
-        current = bool(
-            getattr(
-                self.coordinator.api.config,
-                "hold_profile_changes",
-                DEFAULT_HOLD_PROFILE_CHANGES,
-            )
-        )
-        if current == enabled:
+    def _save(self, enabled: bool) -> None:
+        """Save the option, without calling Blue Iris: only the Options form reloads the entry, so it is used at once."""
+        if enabled == self.is_on:
             return
-
-        new_options = dict(self.coordinator.entry.options)
-        new_options[CONF_HOLD_PROFILE_CHANGES] = enabled
-
-        skip_reload_once = self.hass.data.setdefault(DATA_SKIP_OPTIONS_RELOAD, set())
-        skip_reload_once.add(self.coordinator.entry.entry_id)
-
+        entry = self.coordinator.entry
         self.hass.config_entries.async_update_entry(
-            self.coordinator.entry,
-            options=new_options,
+            entry, options={**entry.options, CONF_HOLD_PROFILE_CHANGES: enabled}
         )
-
-        # Update the in-memory runtime config immediately so future set_profile()
-        # calls use the new value even though we skipped the reload.
-        self.coordinator.update_entry(self.coordinator.entry)
-
+        self.coordinator.update_entry(entry)
         self.async_write_ha_state()
+
+
+class BlueIrisShieldSwitch(BlueIrisAdminEntity, SwitchEntity):
+    """Blue Iris's global Shield: on arms alerts, off disarms them (Blue Iris shows "Disarmed"); arming shows as on."""
+
+    _attr_translation_key = "shield"
+
+    def __init__(self, coordinator: BlueIrisDataUpdateCoordinator) -> None:
+        """Initialize the Shield switch."""
+        super().__init__(coordinator, f"{DOMAIN}-{coordinator.entry.entry_id}-shield")
+
+    @property
+    def is_on(self) -> bool | None:
+        """Return the Shield as Blue Iris last reported it: on while armed or arming; unknown for any other value."""
+        signal = as_int(self.coordinator.data.status.get("signal"))
+        return {SHIELD_ON: True, SHIELD_ARMING: True, SHIELD_OFF: False}.get(signal) if signal is not None else None
+
+    async def async_turn_on(self, **kwargs: Any) -> None:
+        """Turn the Shield on."""
+        await self.coordinator.async_write_and_refresh(self.coordinator.api.set_shield, True)
+
+    async def async_turn_off(self, **kwargs: Any) -> None:
+        """Turn the Shield off."""
+        await self.coordinator.async_write_and_refresh(self.coordinator.api.set_shield, False)

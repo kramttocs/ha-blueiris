@@ -1,0 +1,69 @@
+{
+  "entity": {
+    "binary_sensor": {
+      "alerts": {
+        "default": "mdi:eye-circle"
+      }
+    },
+    "button": {
+      "resume_schedule": {
+        "default": "mdi:calendar-sync"
+      }
+    },
+    "select": {
+      "profile": {
+        "default": "mdi:shield-home"
+      },
+      "schedule": {
+        "default": "mdi:calendar-clock"
+      }
+    },
+    "sensor": {
+      "connection_health": {
+        "default": "mdi:heart-pulse"
+      },
+      "cpu": {
+        "default": "mdi:cpu-64-bit"
+      },
+      "last_motion_event": {
+        "default": "mdi:image-search"
+      },
+      "uptime": {
+        "default": "mdi:timer-outline"
+      },
+      "memory_usage": {
+        "default": "mdi:memory"
+      }
+    },
+    "switch": {
+      "hold_profile_changes": {
+        "default": "mdi:lock"
+      },
+      "shield": {
+        "default": "mdi:shield-home",
+        "state": {
+          "off": "mdi:shield-off"
+        }
+      }
+    },
+    "update": {
+      "software_update": {
+        "default": "mdi:update"
+      }
+    }
+  },
+  "services": {
+    "current_camera_snapshot": {
+      "service": "mdi:camera"
+    },
+    "latest_motion_event_snapshot": {
+      "service": "mdi:image-search"
+    },
+    "move_to_preset": {
+      "service": "mdi:camera-control"
+    },
+    "trigger_camera": {
+      "service": "mdi:alarm-light"
+    }
+  }
+}

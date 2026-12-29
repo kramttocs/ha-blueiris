@@ -1,68 +1,65 @@
-"""DeviceInfo helpers shared across platforms.
-
-These helpers centralize DeviceInfo construction to avoid drift across platforms.
-They are intentionally minimal and preserve existing device identifiers.
-"""
+"""The devices the integration's entities belong to: the Blue Iris server, and each camera, linked to it."""
 
 from __future__ import annotations
 
-from typing import Any
+from typing import TYPE_CHECKING
 
-from homeassistant.helpers.device_registry import DeviceInfo
+from homeassistant.helpers.device_registry import DeviceEntry, DeviceInfo
 
-from .const import CAMERA_TYPE_MAPPING, DOMAIN
-from .entity import base_name
+from ..models.ids import CameraId
+from .const import CAMERA_TYPE_MAPPING, DEFAULT_NAME, DOMAIN
 
-
-def server_device_name(coordinator: Any) -> str:
-    """Return the standardized server device display name."""
-    return f"{base_name(coordinator)} Server"
+if TYPE_CHECKING:
+    from ..coordinator import BlueIrisDataUpdateCoordinator
 
 
-def server_device_info(
-    entry_id: str,
-    *,
-    name: str,
-    sw_version: str | None = None,
-    manufacturer: str = "Blue Iris",
-    model: str = "Server",
-) -> DeviceInfo:
-    """Return DeviceInfo for the Blue Iris server/system device."""
+def base_name(coordinator: BlueIrisDataUpdateCoordinator) -> str:
+    """The name every device's name begins with: Blue Iris's system name, or the entry's."""
+    data = coordinator.data
+    return (data.system_name if data is not None else None) or coordinator.entry.title or DEFAULT_NAME
+
+
+def server_identifier(entry_id: str) -> tuple[str, str]:
+    """What the server's device is registered by."""
+    return DOMAIN, f"{entry_id}_server"
+
+
+def camera_identifier(entry_id: str, camera_id: CameraId) -> tuple[str, str]:
+    """What a camera's device is registered by."""
+    return DOMAIN, f"{entry_id}_cam_{camera_id}"
+
+
+def camera_of_device(entry_id: str, device: DeviceEntry) -> CameraId | None:
+    """The camera whose device this is; None for the server's."""
+    prefix = camera_identifier(entry_id, CameraId(""))[1]
+    found = (key for domain, key in device.identifiers if domain == DOMAIN and key.startswith(prefix))
+    return next((CameraId(key.removeprefix(prefix)) for key in found), None)
+
+
+def camera_model(camera_type: int) -> str:
+    """A camera's kind, as the model of its device."""
+    return CAMERA_TYPE_MAPPING.get(camera_type, "Camera")
+
+
+def server_device(coordinator: BlueIrisDataUpdateCoordinator) -> DeviceInfo:
+    """The Blue Iris server's device."""
+    data = coordinator.data
     return DeviceInfo(
-        identifiers={(DOMAIN, f"{entry_id}_server")},
-        name=name,
-        manufacturer=manufacturer,
-        model=model,
-        sw_version=sw_version,
+        identifiers={server_identifier(coordinator.entry.entry_id)},
+        name=f"{base_name(coordinator)} Server",
+        manufacturer="Blue Iris",
+        model="Server",
+        sw_version=data.server_version if data is not None else None,
     )
 
 
-def camera_device_info(
-    entry_id: str,
-    camera_id: str,
-    *,
-    name: str,
-    model: str,
-    server_device_id: str | None,
-    manufacturer: str = "Blue Iris",
-) -> DeviceInfo:
-    """Return DeviceInfo for a camera, linked via the server/system device."""
-    device_info = DeviceInfo(
-        identifiers={(DOMAIN, f"{entry_id}_cam_{camera_id}")},
-        name=name,
-        manufacturer=manufacturer,
-        model=model,
+def camera_device(coordinator: BlueIrisDataUpdateCoordinator, camera_id: CameraId) -> DeviceInfo:
+    """A camera's device."""
+    camera = coordinator.camera(camera_id)
+    return DeviceInfo(
+        identifiers={camera_identifier(coordinator.entry.entry_id, camera_id)},
+        name=f"{base_name(coordinator)} {coordinator.camera_name(camera_id)}",
+        manufacturer="Blue Iris",
+        model=camera_model(camera.type) if camera is not None else "Camera",
+        via_device_id=coordinator.server_device_id,
     )
-
-    if server_device_id is not None:
-        device_info["via_device_id"] = server_device_id
-
-    return device_info
-
-
-def camera_model(camera_type: object) -> str:
-    """Map a Blue Iris camera type code to a friendly device model string."""
-    if isinstance(camera_type, int):
-        return CAMERA_TYPE_MAPPING.get(camera_type, "Camera")
-
-    return "Camera"

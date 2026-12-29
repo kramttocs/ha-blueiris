@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import hashlib
 import logging
 from typing import Any, Final
 from urllib.parse import urlencode
@@ -10,54 +9,71 @@ from urllib.parse import urlencode
 from homeassistant.components.camera import Camera, CameraEntityFeature
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant, callback
-from homeassistant.helpers.update_coordinator import CoordinatorEntity
-from homeassistant.helpers.device_registry import DeviceInfo
+from homeassistant.exceptions import HomeAssistantError
+from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
-from .coordinator import BlueIrisData, BlueIrisDataUpdateCoordinator
-from .helpers.device import camera_device_info, camera_model
-from .helpers.entity import base_name, is_allowed, unique_id_camera
+from .coordinator import BlueIrisDataUpdateCoordinator
+from .entity import BlueIrisCameraEntity
 from .helpers.const import (
-    DOMAIN,
-    DOMAIN_STREAM,
-    STREAM_VIDEO,
-    STREAM_TYPE_H264,
-    STREAM_TYPE_H264_TS,
+    BI_CAMERA_TYPE_GROUP,
     DEFAULT_CONTENT_TYPE,
     DEFAULT_STREAM_TYPE,
+    DOMAIN_STREAM,
+    SENSOR_CONNECTIVITY_NAME,
+    STREAM_TYPE_H264,
+    STREAM_TYPE_H264_TS,
+    STREAM_VIDEO,
 )
+from .helpers.entity import camera_unique_id, is_allowed
+from .models.ids import CameraId
+
+# Reads come from the coordinator: no limit.
+PARALLEL_UPDATES = 0
 
 _LOGGER = logging.getLogger(__name__)
 ALLOWED_COMPLEX_KEYS: Final[set[str]] = {"group", "rects"}
 
 
-async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry, async_add_entities) -> None:
+async def async_setup_entry(
+    hass: HomeAssistant, entry: ConfigEntry, async_add_entities: AddConfigEntryEntitiesCallback
+) -> None:
     """Create camera entities for the cameras allowed by the current options."""
-    coordinator: BlueIrisDataUpdateCoordinator = hass.data[DOMAIN][entry.entry_id]
-    cfg = coordinator.api.config
-    entities: list[BlueIrisCamera] = []
-    data = coordinator.data
-    if data is not None:
-        for cam_id in data.cameras:
-            if is_allowed(cfg.allowed_camera, cam_id):
-                entities.append(BlueIrisCamera(coordinator, cam_id))
-
-    async_add_entities(entities)
+    coordinator: BlueIrisDataUpdateCoordinator = entry.runtime_data
+    allowed = coordinator.api.config.allowed_camera
+    async_add_entities(
+        BlueIrisCamera(coordinator, camera_id)
+        for camera_id in coordinator.data.cameras
+        if is_allowed(allowed, camera_id)
+    )
 
 
-class BlueIrisCamera(CoordinatorEntity[BlueIrisData], Camera):
+# The integration's own attributes: a field of Blue Iris's by one of these names is left out.
+OWN_ATTRIBUTES: Final[set[str]] = {
+    "camera_id",
+    "last_motion_event",
+    "last_motion_event_memo",
+    "last_motion_event_time",
+    "last_motion_event_type",
+    "last_motion_labels",
+    "last_motion_matched_labels",
+    "last_snapshot_path",
+}
+
+
+class BlueIrisCamera(BlueIrisCameraEntity, Camera):
     """Blue Iris camera entity backed by the coordinator."""
 
     _attr_content_type = DEFAULT_CONTENT_TYPE
-    _attr_has_entity_name = True
+    # Named by its device alone.
+    _attr_name = None
 
-    def __init__(self, coordinator: BlueIrisDataUpdateCoordinator, camera_id: str) -> None:
+    def __init__(self, coordinator: BlueIrisDataUpdateCoordinator, camera_id: CameraId) -> None:
         """Initialize the camera entity and its authentication/feature state."""
         Camera.__init__(self)
-        CoordinatorEntity.__init__(self, coordinator)
-        self.camera_id = camera_id
-        self._attr_unique_id = unique_id_camera(coordinator.entry.entry_id, camera_id)
-
-        self._attr_extra_state_attributes = {"camera_id": self.camera_id}
+        BlueIrisCameraEntity.__init__(
+            self, coordinator, camera_id, camera_unique_id(coordinator.entry.entry_id, camera_id)
+        )
+        self._attr_extra_state_attributes = self._camera_attributes()
         # Supported features
         self._attr_supported_features = (
             CameraEntityFeature.STREAM
@@ -66,130 +82,68 @@ class BlueIrisCamera(CoordinatorEntity[BlueIrisData], Camera):
         )
 
     @property
-    def _camera(self):
-        """Return the latest camera snapshot from the coordinator, if available."""
-        data = self.coordinator.data
-        if not data:
-            return None
-        return data.cameras.get(self.camera_id)
-
-    @property
-    def name(self) -> str | None:
-        """Defer naming to the device so Home Assistant uses modern entity naming."""
-        # Use device name as the primary display name (modern HA naming)
-        return None
-
-    @property
-    def _camera_name(self) -> str:
-        """Return the device display name for this camera."""
-        cam = self._camera
-        return f"{base_name(self.coordinator)} {cam.name if cam else self.camera_id}"
-
-    @property
     def available(self) -> bool:
-        """Return True when the camera is known, online, and coordinator updates succeed."""
-        cam = self._camera
-        return cam is not None and bool(cam.is_online) and self.coordinator.last_update_success
+        """Return True when the camera is known, connected, and coordinator updates succeed.
 
-    @property
-    def device_info(self) -> DeviceInfo:
-        cam = self._camera  # CameraData | None
-
-        model = camera_model(cam.type if cam else None)
-
-        return camera_device_info(
-            self.coordinator.entry.entry_id,
-            self.camera_id,
-            name=self._camera_name,
-            model=model,
-            server_device_id=self.coordinator.server_device_id,
-        )
+        A camera follows Blue Iris's latest word on its connection (an MQTT message between camera list reads); a group
+        or a camera Blue Iris said nothing about follows the camera list.
+        """
+        camera = self.coordinator.camera(self.camera_id)
+        if camera is None or not self.coordinator.last_update_success:
+            return False
+        connected = self.coordinator.mqtt_state(self.camera_id, SENSOR_CONNECTIVITY_NAME)
+        if connected is None or camera.is_system or camera.type == BI_CAMERA_TYPE_GROUP:
+            return camera.is_online
+        return connected.value
 
     def _stream_source_url(self) -> str | None:
-        """Build the current Blue Iris stream URL."""
-        cfg = self.coordinator.api.config
-        stream_config = STREAM_VIDEO.get(
-            getattr(cfg, "stream_type", None),
-            STREAM_VIDEO[DEFAULT_STREAM_TYPE],
-        )
-
-        stream_name = stream_config.get("stream_name", "h264")
-        file_name = stream_config.get("file_name", "")
-
-        data = self.coordinator.data
-        if not data:
+        """Build the current Blue Iris stream URL; None while there is no session to put in it."""
+        api = self.coordinator.api
+        if not api.session_id:
             return None
-
-        url = f"{data.base_url}/{stream_name}/{self.camera_id}/{file_name}"
-
-        params: dict[str, str] = {}
-        if data.session_id:
-            params["session"] = data.session_id
-
-        cam = self._camera
+        params = {"session": api.session_id}
+        camera = self.coordinator.camera(self.camera_id)
         if (
-            cam is not None
-            and cam.has_audio
-            and cfg.stream_type in (STREAM_TYPE_H264, STREAM_TYPE_H264_TS)
+            camera is not None
+            and camera.has_audio
+            and api.config.stream_type in (STREAM_TYPE_H264, STREAM_TYPE_H264_TS)
         ):
             params["audio"] = "1"
+        stream = STREAM_VIDEO.get(api.config.stream_type, STREAM_VIDEO[DEFAULT_STREAM_TYPE])
+        return f"{api.base_url}/{stream['stream_name']}/{self.camera_id}/{stream['file_name']}?{urlencode(params)}"
 
-        if params:
-            url = f"{url}?{urlencode(params)}"
-
-        return url
-    
-    @callback
-    def _handle_coordinator_update(self) -> None:
-        """Refresh extra state attributes from the latest coordinator snapshot."""
-        cam = self._camera
-        attrs: dict[str, Any] = {"camera_id": self.camera_id}
-
-        if cam is not None:
-            for k, v in (cam.data or {}).items():
-                if isinstance(v, (str, int, float, bool)) or v is None:
-                    attrs[k] = v
-                elif k in ALLOWED_COMPLEX_KEYS:
-                    attrs[k] = v
-
+    def _camera_attributes(self) -> dict[str, Any]:
+        """The camera's attributes as they are now: its camera-list fields and last motion event."""
+        camera = self.coordinator.camera(self.camera_id)
+        attrs: dict[str, Any] = {
+            key: value
+            for key, value in (camera.data if camera is not None else {}).items()
+            if key not in OWN_ATTRIBUTES
+            and (value is None or isinstance(value, (str, int, float, bool)) or key in ALLOWED_COMPLEX_KEYS)
+        }
+        attrs["camera_id"] = self.camera_id
         event = self.coordinator.get_last_motion_event(self.camera_id)
         if event is not None:
-            attrs["last_motion_event"] = event.state
-            attrs["last_motion_event_type"] = event.event_type
-            attrs["last_motion_event_time"] = event.last_detection
-            attrs["last_snapshot_url"] = event.snapshot_url
-            if event.memo is not None:
-                attrs["last_motion_event_memo"] = event.memo
-            if event.labels is not None:
-                attrs["last_motion_labels"] = event.labels
-            if event.matched_labels is not None:
-                attrs["last_motion_matched_labels"] = event.matched_labels
-            if event.stored_path is not None:
-                attrs["last_snapshot_path"] = event.stored_path
+            its_own = {
+                "last_motion_event": event.state,
+                "last_motion_event_type": event.event_type,
+                "last_motion_event_time": event.last_detection,
+                "last_motion_event_memo": event.memo,
+                "last_motion_labels": event.labels,
+                "last_motion_matched_labels": event.matched_labels,
+                "last_snapshot_path": event.stored_path,
+            }
+            attrs |= {name: value for name, value in its_own.items() if value is not None}
+        return attrs
 
+    @callback
+    def _handle_coordinator_update(self) -> None:
+        """Refresh extra state attributes and the stream source from the latest coordinator snapshot."""
         new_source = self._stream_source_url()
-
-        if (
-            self.stream is not None
-            and new_source is not None
-            and self.stream.source != new_source
-        ):
-            data = self.coordinator.data
-            session_fp = (
-                hashlib.sha256(data.session_id.encode("utf-8")).hexdigest()[:8]
-                if data and data.session_id
-                else "none"
-            )
-
-            _LOGGER.debug(
-                "Updating Blue Iris stream source for %s after source changed "
-                "(session_fp=%s)",
-                self.camera_id,
-                session_fp,
-            )
+        if self.stream is not None and new_source is not None and self.stream.source != new_source:
+            _LOGGER.debug("The stream address of %s has changed", self.camera_id)
             self.stream.update_source(new_source)
-
-        self._attr_extra_state_attributes = attrs
+        self._attr_extra_state_attributes = self._camera_attributes()
         super()._handle_coordinator_update()
 
     async def stream_source(self) -> str | None:
@@ -201,5 +155,9 @@ class BlueIrisCamera(CoordinatorEntity[BlueIrisData], Camera):
         width: int | None = None,
         height: int | None = None,
     ) -> bytes | None:
-        """Return a still image response."""
-        return await self.coordinator.api.fetch_camera_image(self.camera_id)
+        """Return a still image response, or None when Blue Iris gives none."""
+        try:
+            return await self.coordinator.api.fetch_camera_image(self.camera_id)
+        except HomeAssistantError as err:
+            _LOGGER.debug("No image for %s: %s", self.camera_id, err)
+            return None

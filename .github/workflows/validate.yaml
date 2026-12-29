@@ -13,10 +13,11 @@ permissions:
 jobs:
   hacs:
     name: HACS
+    if: github.repository == 'kramttocs/ha-blueiris'
     runs-on: ubuntu-latest
     steps:
       - name: Check out repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: HACS validation
         uses: hacs/action@main
@@ -26,10 +27,11 @@ jobs:
 
   hassfest:
     name: Hassfest
+    if: github.repository == 'kramttocs/ha-blueiris'
     runs-on: ubuntu-latest
     steps:
       - name: Check out repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Hassfest validation
         uses: home-assistant/actions/hassfest@master

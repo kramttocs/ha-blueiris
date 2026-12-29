@@ -5,144 +5,59 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-import re
-import time
-from collections.abc import Awaitable
+from collections import defaultdict
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
-from json import JSONDecodeError
 from typing import Any
 
 from homeassistant.components import mqtt
 from homeassistant.components.mqtt import ReceiveMessage
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.const import (
-    CONF_HOST,
-    CONF_PASSWORD,
-    CONF_PORT,
-    CONF_SSL,
-    CONF_USERNAME,
-    CONF_VERIFY_SSL,
-)
-from homeassistant.core import HomeAssistant
+from homeassistant.core import HomeAssistant, callback
+from homeassistant.exceptions import ConfigEntryAuthFailed, HomeAssistantError
+from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers.debounce import Debouncer
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 from homeassistant.util import dt as dt_util
 
-from .api.blue_iris_api import BlueIrisApi, BlueIrisConfig
+from .api.blue_iris_api import BlueIrisApi, BlueIrisConfig, optional_bool, uptime_seconds
+from .errors import BlueIrisAuthError, BlueIrisError
+from .helpers import issues
 from .helpers.const import (
-    AI_ANIMAL_MOTION,
-    AI_PERSON_MOTION,
-    AI_VEHICLE_MOTION,
-    CONF_AI_ANIMAL_LABELS,
-    CONF_AI_PERSON_LABELS,
-    CONF_AI_VEHICLE_LABELS,
-    CONF_ALLOWED_AUDIO_SENSOR,
-    CONF_ALLOWED_CAMERA,
-    CONF_ALLOWED_CONNECTIVITY_SENSOR,
-    CONF_ALLOWED_DIO_SENSOR,
-    CONF_ALLOWED_EXTERNAL_SENSOR,
-    CONF_ALLOWED_MOTION_SENSOR,
-    CONF_ALLOWED_PROFILE,
-    CONF_ALLOWED_SCHEDULE,
-    CONF_HOLD_PROFILE_CHANGES,
-    CONF_STREAM_TYPE,
-    CONF_SUPPORT_STREAM,
-    DEFAULT_HOLD_PROFILE_CHANGES,
-    DEFAULT_PORT,
+    AI_CATEGORIES,
+    BI_ATTR_IS_ONLINE,
+    BI_ATTR_NEW_VERSION,
     DEFAULT_QOS,
-    DEFAULT_STREAM_TYPE,
     DOMAIN,
-    MQTT_MESSAGE_TRIGGER,
-    MQTT_MESSAGE_TYPE,
-    MQTT_MESSAGE_VALUE_UNKNOWN,
-    MQTT_ROOT_DEFAULT,
-    MQTT_TOPIC_STATUS_SUFFIX,
-    MQTT_TOPIC_SYSTEM_SEGMENT,
-    MQTT_TYPE_TO_SENSOR_KEY,
+    MQTT_SYSTEM,
     SCAN_INTERVAL,
+    SENSOR_CONNECTIVITY_NAME,
     SENSOR_MOTION_NAME,
 )
+from .helpers.mqtt import camera_of_topic, sensor_change, subscription_topic
 from .models.camera_data import CameraData
-from .helpers.mqtt import mqtt_key, parse_topic, subscription_topic
-
+from .models.ids import CameraId
+from .motion import CameraLastMotionEvent, match_categories, motion_event, parse_memo_labels
 
 _LOGGER = logging.getLogger(__name__)
 
-
-def _looks_like_auth_failure(msg: str) -> bool:
-    """Return True when an error message indicates an auth/session issue."""
-    m = msg.lower()
-    return (
-        "invalid session" in m
-        or "access denied" in m
-        or "authorization" in m
-        or "unauthorized" in m
-    )
-
-
+# The login data (installed and newest Blue Iris versions) is read again this often.
+LOGIN_REFRESH_INTERVAL = timedelta(hours=6)
 # Camera lists rarely change; refresh less frequently than status.
 CAMLIST_REFRESH_INTERVAL = timedelta(minutes=10)
+# What the log calls these two.
+LOGIN_DATA = "login data"
+CAMERA_LIST = "camera list"
 # Coalesce bursts of MQTT messages into a single HA state update.
 MQTT_DEBOUNCE_SECONDS = 0.3
-# Coalesce bursts of write actions into a single coordinator refresh.
-WRITE_REFRESH_DEBOUNCE_SECONDS = 0.25
-
-
-def _normalize_label_list(values: list[str] | None) -> list[str]:
-    """Normalize user-provided label list: lowercase, strip, dedupe, preserve order."""
-    if not values:
-        return []
-    out: list[str] = []
-    seen: set[str] = set()
-    for v in values:
-        v2 = (v or "").strip().lower()
-        if not v2 or v2 in seen:
-            continue
-        seen.add(v2)
-        out.append(v2)
-    return out
-
-
-def _match_ai_categories(
-    labels: set[str],
-    person_allowed: set[str],
-    vehicle_allowed: set[str],
-    animal_allowed: set[str],
-) -> tuple[list[str], list[str], list[str], list[str]]:
-    """Return (person_matched, vehicle_matched, animal_matched, combined_matched).
-
-    Exact-match semantics, stable (sorted) output lists.
-    Single pass over labels for speed.
-    """
-    if not labels:
-        return ([], [], [], [])
-
-    p: list[str] = []
-    v: list[str] = []
-    a: list[str] = []
-
-    for lab in labels:
-        if lab in person_allowed:
-            p.append(lab)
-        if lab in vehicle_allowed:
-            v.append(lab)
-        if lab in animal_allowed:
-            a.append(lab)
-
-    if not (p or v or a):
-        return ([], [], [], [])
-
-    p.sort()
-    v.sort()
-    a.sort()
-    combined = sorted(set(p).union(v, a))
-    return (p, v, a, combined)
+# Blue Iris is read again this long after the last of a run of changes, so that it shows them.
+SETTLE_SECONDS = 0.75
 
 
 @dataclass(slots=True)
 class MqttEventState:
-    """Snapshot of MQTT-derived state for a single camera event type."""
+    """What Blue Iris's MQTT messages last said for one sensor of a camera."""
 
     value: bool
     memo: str | None = None
@@ -151,92 +66,70 @@ class MqttEventState:
     last_detection: str | None = None
 
 
-@dataclass(slots=True)
-class CameraLastMotionEvent:
-    """High-level latest motion event tracked per camera."""
+def _camera_key(camera_id: CameraId) -> str:
+    """The key of what is kept for a camera: a topic may write its ID in other letters than the camera list."""
+    return camera_id.lower()
 
-    camera_id: str
-    event_type: str
-    state: str
-    last_detection: str
-    snapshot_url: str
-    memo: str | None = None
-    labels: list[str] | None = None
-    matched_labels: list[str] | None = None
-    stored_path: str | None = None
+
+def _state_key(camera_id: CameraId, sensor: str) -> tuple[str, str]:
+    """The key of a sensor's MQTT state."""
+    return _camera_key(camera_id), sensor
 
 
 @dataclass(slots=True)
 class BlueIrisData:
-    """Coordinator snapshot containing API data, status, cameras, and MQTT state."""
+    """What the last reads of Blue Iris gave; what MQTT brings in between is the coordinator's own."""
 
     status: dict[str, Any]
     data: dict[str, Any]
     system_name: str | None
-    server_version: str | None
-    new_version: str | None
-    cameras: dict[str, CameraData]  # keyed by camera id
+    cameras: dict[CameraId, CameraData]
 
-    mqtt: dict[str, MqttEventState]  # keyed by mqtt_key(...)
-    last_motion_events: dict[str, CameraLastMotionEvent]  # keyed by camera id
+    @property
+    def server_version(self) -> str | None:
+        """The installed Blue Iris version."""
+        return self.data.get("version")
 
-    base_url: str
-    session_id: str | None
+    @property
+    def new_version(self) -> str | None:
+        """The newer version Blue Iris offers, if any."""
+        return self.data.get(BI_ATTR_NEW_VERSION)
 
 
 class BlueIrisDataUpdateCoordinator(DataUpdateCoordinator[BlueIrisData]):
     """Coordinator that is the single source of truth for this integration."""
 
-    @property
-    def mqtt_root(self) -> str:
-        """Return the configured MQTT root topic segment."""
-        return self._mqtt_root
-
     def __init__(self, hass: HomeAssistant, entry: ConfigEntry) -> None:
         self.entry = entry
-        self.hass = hass
-
-        self._mqtt_debouncer = Debouncer(
-            hass,
-            _LOGGER,
-            cooldown=MQTT_DEBOUNCE_SECONDS,
-            immediate=False,
-            function=self._async_push_mqtt_update,
-        )
-        self._refresh_debouncer = Debouncer(
-            hass,
-            _LOGGER,
-            cooldown=WRITE_REFRESH_DEBOUNCE_SECONDS,
-            immediate=False,
-            function=self.async_request_refresh,
-        )
-
-        self._config = self._config_from_entry(entry)
-        self.api = BlueIrisApi(hass, self._config)
-        self.server_device_id: str | None = None
-
-        self._mqtt: dict[str, MqttEventState] = {}
-        self._last_motion_events: dict[str, CameraLastMotionEvent] = {}
-
-        self._mqtt_unsub: Any | None = None
-        self._mqtt_root = MQTT_ROOT_DEFAULT
-        self._mqtt_sub_topic: str | None = None
-
-        # Cache AI label sets (exact-match, case-insensitive).
-        self._ai_person_labels: set[str] = set()
-        self._ai_vehicle_labels: set[str] = set()
-        self._ai_animal_labels: set[str] = set()
-        self._rebuild_ai_label_sets()
-
-        # Write serialization + settle refresh to keep BI and HA in sync during rapid toggles.
+        self._config = BlueIrisConfig.from_entry(entry.data, entry.options)
+        self.api = BlueIrisApi(hass, self._config, on_new_session=self.async_update_listeners)
+        # Commands go one at a time.
         self._write_lock = asyncio.Lock()
-        self._write_refresh_task: asyncio.Task | None = None
-        self._last_write_monotonic: float = 0.0
-        self._write_settle_seconds: float = 0.75
+        # One snapshot at a time for each camera: a slower, older picture never takes the place of a newer one.
+        self.snapshot_locks: defaultdict[CameraId, asyncio.Lock] = defaultdict(asyncio.Lock)
+        self.server_device_id: str  # set before any entity is made
+
+        # What MQTT said, by camera and sensor, and each camera's latest motion event.
+        self.mqtt_states: dict[tuple[str, str], MqttEventState] = {}
+        self._last_motion_events: dict[str, CameraLastMotionEvent] = {}
+        self._mqtt_unsub: Callable[[], None] | None = None
+        self._mqtt_sub_topic: str | None = None
 
         self.consecutive_failures: int = 0
         self.auth_failures: int = 0
+        # What failed the last update; None when it worked.
+        self.failure: Exception | None = None
         self.last_success_time: datetime | None = None
+
+        # An MQTT message has arrived since the last failed poll: MQTT still brings Blue Iris's events.
+        self._heard_since_failure = False
+        # Set at unload: nothing is subscribed or reported after.
+        self._closed = False
+        self._last_login_refresh = dt_util.utcnow()
+        # What didn't come when it was last to be read again: the log has said so.
+        self._not_reread: set[str] = set()
+        # Blue Iris's uptime at the last status read: a lower one means it restarted.
+        self._last_uptime: int | None = None
 
         # Ensure we refresh camlist on the very first update.
         self._last_camlist_refresh = dt_util.utcnow() - CAMLIST_REFRESH_INTERVAL - timedelta(seconds=1)
@@ -248,610 +141,294 @@ class BlueIrisDataUpdateCoordinator(DataUpdateCoordinator[BlueIrisData]):
             update_interval=SCAN_INTERVAL,
         )
 
-    def _get_mqtt(self, key: str) -> MqttEventState:
-        st = self._mqtt.get(key)
-        if st is None:
-            st = self._mqtt[key] = MqttEventState(value=False)
-        return st
-
-    def _set_mqtt(
-        self,
-        key: str,
-        *,
-        value: bool | None = None,
-        memo: str | None = None,
-        labels: list[str] | None = None,
-        matched_labels: list[str] | None = None,
-        ts: str | None = None,
-    ) -> None:
-        """Upsert a unified MQTT record for a key."""
-        st = self._get_mqtt(key)
-
-        if value is not None:
-            st.value = value
-        if memo is not None:
-            st.memo = memo
-        if labels is not None:
-            st.labels = labels
-        if matched_labels is not None:
-            st.matched_labels = matched_labels
-        if ts is not None:
-            st.last_detection = ts
-
-    def _clear_ai_motion_values(self, topic: str) -> None:
-        """Clear memo-driven AI motion states for the supplied camera topic."""
-        for t in (AI_PERSON_MOTION, AI_VEHICLE_MOTION, AI_ANIMAL_MOTION):
-            self._set_mqtt(mqtt_key(topic, t), value=False)
-
-    def _rebuild_ai_label_sets(self) -> None:
-        """Rebuild normalized AI label lookup sets from the current config."""
-        self._ai_person_labels = set(_normalize_label_list(getattr(self._config, "ai_person_labels", None)))
-        self._ai_vehicle_labels = set(_normalize_label_list(getattr(self._config, "ai_vehicle_labels", None)))
-        self._ai_animal_labels = set(_normalize_label_list(getattr(self._config, "ai_animal_labels", None)))
-
-    def _set_ai_category(
-        self,
-        topic: str,
-        category_key: str,
-        *,
-        memo: str,
-        labels_list: list[str],
-        matched: list[str],
-        ts: str,
-    ) -> None:
-        k = mqtt_key(topic, category_key)
-        self._set_mqtt(k, value=True, memo=memo, labels=labels_list, matched_labels=matched, ts=ts)
-
-    def _still_image_url(self, camera_id: str) -> str:
-        """Build the current still-image URL for a camera."""
-        return self.api.still_image_url(camera_id)
-
-    def get_last_motion_event(self, camera_id: str) -> CameraLastMotionEvent | None:
-        """Return the latest tracked motion event for a camera, if any."""
-        return self._last_motion_events.get(camera_id)
-
-    def set_last_motion_event_stored_path(self, camera_id: str, stored_path: str | None) -> None:
-        """Persist the most recent saved snapshot path for a camera event."""
-        event = self._last_motion_events.get(camera_id)
-        if event is None:
-            return
-        event.stored_path = stored_path
-        if self.data is not None:
-            self.async_set_updated_data(replace(self.data, last_motion_events=dict(self._last_motion_events)))
-
-    def _record_last_motion_event(
-        self,
-        *,
-        camera_id: str,
-        memo: str,
-        labels_list: list[str],
-        combined: list[str],
-        person_matched: list[str],
-        vehicle_matched: list[str],
-        animal_matched: list[str],
-        ts: str,
-    ) -> None:
-        """Store a high-level per-camera latest motion event snapshot."""
-        categories: list[str] = []
-        if person_matched:
-            categories.append("Person")
-        if vehicle_matched:
-            categories.append("Vehicle")
-        if animal_matched:
-            categories.append("Animal")
-    
-        if len(categories) == 1:
-            state = f"{categories[0]} detected"
-            event_type = f"motion_{categories[0].lower()}"
-        elif categories:
-            state = f"{', '.join(categories)} detected"
-            event_type = "motion_multi"
-        else:
-            state = "Motion detected"
-            event_type = "motion"
-    
-        self._last_motion_events[camera_id] = CameraLastMotionEvent(
-            camera_id=camera_id,
-            event_type=event_type,
-            state=state,
-            last_detection=ts,
-            snapshot_url=self._still_image_url(camera_id),
-            memo=memo or None,
-            labels=labels_list or None,
-            matched_labels=combined or None,
-            stored_path=None,
+        self._mqtt_debouncer = Debouncer(
+            hass, _LOGGER, cooldown=MQTT_DEBOUNCE_SECONDS, immediate=False, function=self._async_push_mqtt_update
+        )
+        self._refresh_debouncer = Debouncer(
+            hass, _LOGGER, cooldown=SETTLE_SECONDS, immediate=False, function=self.async_request_refresh
         )
 
-    async def async_fetch_camera_snapshot(self, camera_id: str) -> bytes | None:
-        """Fetch the current still image bytes for a camera."""
-        return await self.api.fetch_camera_image(camera_id)
+    @callback
+    def async_publish(self, **changes: Any) -> None:
+        """Show what was learnt outside a poll: the answer to a command, or the status before slower reads.
+
+        Home Assistant's `async_set_updated_data` is for data just polled: it starts the wait for the next poll again and
+        marks the server as reached, which none of these shows.
+        """
+        if self.data is not None:
+            self.data = replace(self.data, **changes)
+            self.async_update_listeners()
+
+    @property
+    def mqtt_entities_available(self) -> bool:
+        """Whether the entities fed by MQTT are available: the last poll worked, or a message has arrived since it failed.
+
+        Motion then still gets through while Blue Iris's web server doesn't answer.
+        """
+        return self.last_update_success or self._heard_since_failure
+
+    def camera(self, camera_id: CameraId) -> CameraData | None:
+        """The camera as Blue Iris listed it last, or None when it doesn't list it."""
+        return self.data.cameras.get(camera_id) if self.data is not None else None
+
+    def camera_name(self, camera_id: CameraId) -> str:
+        """The camera's name in Blue Iris; its ID when it isn't listed."""
+        camera = self.camera(camera_id)
+        return camera.name if camera is not None else camera_id
+
+    def mqtt_state(self, camera_id: CameraId, sensor: str) -> MqttEventState | None:
+        """What MQTT, or the camera list for Connectivity, last said for a camera's sensor; None when nothing yet."""
+        return self.mqtt_states.get(_state_key(camera_id, sensor))
+
+    def get_last_motion_event(self, camera_id: CameraId) -> CameraLastMotionEvent | None:
+        """The camera's latest motion event, if any."""
+        return self._last_motion_events.get(_camera_key(camera_id))
+
+    @property
+    def is_admin(self) -> bool:
+        """Whether Blue Iris lets this user control it, by the latest login data."""
+        return self.data is not None and self.data.data.get("admin") is True
 
     def update_entry(self, entry: ConfigEntry) -> None:
         """Update config when options change."""
         self.entry = entry
-        self._config = self._config_from_entry(entry)
+        self._config = BlueIrisConfig.from_entry(entry.data, entry.options)
         self.api.update_config(self._config)
-        self._rebuild_ai_label_sets()
 
-    def _cancel_write_refresh_task(self) -> None:
-        """Cancel any pending delayed refresh created after a write operation."""
-        task = self._write_refresh_task
-        if task and not task.done():
-            task.cancel()
-        self._write_refresh_task = None
+    async def async_write_and_refresh[*Ts](self, command: Callable[[*Ts], Awaitable[object]], *args: *Ts) -> None:
+        """Send a command, one at a time; then show what Blue Iris last said, and read it again shortly after.
 
-    async def _async_refresh_after_settle(self) -> None:
-        """Wait briefly after a write, then request a coordinator refresh."""
-        try:
-            while True:
-                elapsed = time.monotonic() - self._last_write_monotonic
-                remaining = self._write_settle_seconds - elapsed
-                if remaining <= 0:
-                    break
-                await asyncio.sleep(min(remaining, 0.25))
-            await self.async_request_refresh()
-        except asyncio.CancelledError:
-            return
-
-    async def async_schedule_refresh_after_write(self) -> None:
-        """Schedule a delayed refresh after a write has been issued to Blue Iris."""
-        self._last_write_monotonic = time.monotonic()
-        self._cancel_write_refresh_task()
-        self._write_refresh_task = self.hass.async_create_task(
-            self._async_refresh_after_settle(),
-            name=f"{DOMAIN}_write_settle_refresh",
-        )
-
-    async def async_write_and_refresh(self, write_awaitable: Awaitable[Any]) -> Any:
-        """Serialize writes and refresh once after the last write settles.
-
-        Design notes:
-            - _write_lock ensures only one write is in-flight at a time, preventing
-            race conditions when the UI changes settings rapidly.
-            - async_schedule_refresh_after_write() is called inside the lock so
-            _last_write_monotonic is updated atomically after the write completes.
-            - The actual settle-wait task runs outside the lock. This is intentional;
-            the lock should not be held during the settle sleep.
-            - If another write arrives before the settle timer fires, the previous
-            timer is cancelled and the new write schedules a fresh one, coalescing
-            rapid writes into a single follow-up refresh.
+        Also when the command failed or was not confirmed: part of it may have been carried out.
         """
         async with self._write_lock:
-            result = await write_awaitable
-            await self.async_schedule_refresh_after_write()
-            return result
+            try:
+                await command(*args)
+            finally:
+                self.async_publish(status=dict(self.api.status))
+                self.async_schedule_refresh()
 
-    async def async_schedule_refresh(self) -> None:
-        """Request a coordinator refresh without waiting for it to complete."""
-        await self._refresh_debouncer.async_call()
+    @callback
+    def async_schedule_refresh(self) -> None:
+        """Read Blue Iris again shortly after the last of a run of changes."""
+        self._refresh_debouncer.async_cancel()
+        self._refresh_debouncer.async_schedule_call()
 
     async def async_shutdown(self) -> None:
-        """Unsubscribe MQTT and close API resources during integration unload."""
-        self._cancel_write_refresh_task()
+        """Unsubscribe MQTT and close API resources during integration unload; nothing is polled or scheduled after."""
+        self._closed = True
+        await super().async_shutdown()
         self._mqtt_debouncer.async_shutdown()
         self._refresh_debouncer.async_shutdown()
-
-        if self._mqtt_unsub is not None:
-            self._mqtt_unsub()
-            self._mqtt_unsub = None
-            self._mqtt_sub_topic = None
-
+        self._unsubscribe_mqtt()
         await self.api.async_close()
 
+    @callback
+    def _unsubscribe_mqtt(self) -> None:
+        if self._mqtt_unsub is not None:
+            self._mqtt_unsub()
+        self._mqtt_unsub = self._mqtt_sub_topic = None
+
     async def _ensure_mqtt_subscription(self) -> None:
-        """Create the MQTT subscription when MQTT support is available and configured."""
+        """Create the MQTT subscription when MQTT support is available and configured (not after an unload)."""
+        if self._closed:
+            return
         if "mqtt" not in self.hass.config.components:
-            _LOGGER.debug("MQTT not available, skipping Blue Iris MQTT subscription")
+            if any(selected is None or selected for selected in self._config.allowed_sensors.values()):
+                issues.show(self.hass, self.entry, issues.MQTT_MISSING)
+            else:
+                issues.clear(self.hass, self.entry, issues.MQTT_MISSING)
             return
+        issues.clear(self.hass, self.entry, issues.MQTT_MISSING)
 
+        topic = subscription_topic(self.api.system_name) if self.api.system_name else None
+        if topic is None or topic == self._mqtt_sub_topic:
+            return
+        self._unsubscribe_mqtt()
         try:
-            server = (self.api.system_name or "").strip()
-            if not server:
-                _LOGGER.debug("MQTT server name unknown; skipping subscription until known")
-                return
-
-            topic = subscription_topic(self.mqtt_root, server, suffix=MQTT_TOPIC_STATUS_SUFFIX)
-
-            if self._mqtt_unsub is not None and self._mqtt_sub_topic == topic:
-                return
-
-            if self._mqtt_unsub is not None:
-                self._mqtt_unsub()
-                self._mqtt_unsub = None
-                self._mqtt_sub_topic = None
-
-            self._mqtt_sub_topic = topic
-            self._mqtt_unsub = await mqtt.async_subscribe(
-                self.hass,
-                topic,
-                self.process_mqtt_message,
-                DEFAULT_QOS,
+            self._mqtt_unsub = await mqtt.async_subscribe(self.hass, topic, self.process_mqtt_message, DEFAULT_QOS)
+        except HomeAssistantError as err:
+            _LOGGER.log(
+                logging.DEBUG if issues.is_shown(self.hass, self.entry, issues.MQTT_FAILED) else logging.WARNING,
+                "Blue Iris MQTT subscription failed (%s); motion, audio, connectivity, DIO and external sensors "
+                "will not update until it succeeds. Retrying at each poll.",
+                type(err).__name__,
             )
-            _LOGGER.debug("Subscribed to MQTT topic %s", topic)
+            issues.show(self.hass, self.entry, issues.MQTT_FAILED)
+            return
+        self._mqtt_sub_topic = topic
+        _LOGGER.debug("Subscribed to MQTT topic %s", topic)
+        issues.clear(self.hass, self.entry, issues.MQTT_FAILED)
 
-        except Exception as err:  # noqa: BLE001
-            _LOGGER.debug("Unable to subscribe to MQTT: %s", err)
-            self._mqtt_unsub = None
-            self._mqtt_sub_topic = None
-
-    async def _async_process_mqtt_message(self, topic: str, payload: dict[str, Any]) -> None:
-        """Process an MQTT message on the event loop."""
-        parsed = parse_topic(topic)
-        if parsed is None:
-            return
-    
-        if not self._mqtt_matches_expected_server(parsed.server):
-            return
-    
-        cam_id = parsed.camera_id  # "System" or camera id
-        is_system = self._mqtt_is_system_topic(cam_id)
-    
-        # Some system payloads come in a shorthand form (no explicit type/trigger).
-        if is_system and self._mqtt_is_system_refresh_shortcut(payload):
-            await self.async_schedule_refresh()
-            return
-    
-        event_type_l, trigger_u = self._mqtt_extract_type_and_trigger(payload)
-        sensor_key, is_motion = self._mqtt_resolve_sensor_key(event_type_l)
-        if not sensor_key:
-            return
-    
-        value = self._mqtt_trigger_to_bool(trigger_u)
-        if value is None:
-            return
-    
-        # Always update the sensor state keyed off topic+sensor_key.
-        self._set_mqtt(mqtt_key(topic, sensor_key), value=value)
-    
-        if is_motion:
-            await self._mqtt_handle_motion_message(
-                topic=topic,
-                cam_id=cam_id,
-                payload=payload,
-                is_system=is_system,
-                value=value,
-            )
-        else:
-            self._mqtt_log_non_motion(topic=topic, cam_id=cam_id, sensor_key=sensor_key, value=value, payload=payload)
-    
-        if is_system and ("profile" in payload or "schedule" in payload):
-            await self.async_schedule_refresh()
-    
-        await self._mqtt_debouncer.async_call()
-    
-    def _mqtt_matches_expected_server(self, server_in_topic: str) -> bool:
-        """Return True if the topic server matches the expected BI system name."""
-        expected_server = (self.api.system_name or "").strip()
-        if not expected_server:
-            return True
-        return server_in_topic.strip().lower() == expected_server.lower()
-    
-    @staticmethod
-    def _mqtt_is_system_topic(cam_id: str) -> bool:
-        return str(cam_id).strip().lower() == MQTT_TOPIC_SYSTEM_SEGMENT.lower()
-    
-    @staticmethod
-    def _mqtt_is_system_refresh_shortcut(payload: dict[str, Any]) -> bool:
-        """System messages may omit type/trigger when only profile/schedule changed."""
-        if not ("profile" in payload or "schedule" in payload):
-            return False
-        return MQTT_MESSAGE_TYPE not in payload and MQTT_MESSAGE_TRIGGER not in payload
-    
-    @staticmethod
-    def _mqtt_extract_type_and_trigger(payload: dict[str, Any]) -> tuple[str, str]:
-        event_type_raw = payload.get(MQTT_MESSAGE_TYPE, MQTT_MESSAGE_VALUE_UNKNOWN)
-        trigger_raw = payload.get(MQTT_MESSAGE_TRIGGER, MQTT_MESSAGE_VALUE_UNKNOWN)
-        event_type_l = str(event_type_raw).strip().lower()
-        trigger_u = str(trigger_raw).strip().upper()
-        return event_type_l, trigger_u
-    
-    @staticmethod
-    def _mqtt_resolve_sensor_key(event_type_l: str) -> tuple[str, bool]:
-        """Resolve payload type -> internal sensor key; returns (sensor_key, is_motion)."""
-        is_motion = str(event_type_l).startswith("motion")
-        if is_motion:
-            return SENSOR_MOTION_NAME.lower(), True
-    
-        sensor_key = str(MQTT_TYPE_TO_SENSOR_KEY.get(event_type_l, "")).strip().lower()
-        if not sensor_key:
-            return "", False
-        return sensor_key, False
-    
-    @staticmethod
-    def _mqtt_trigger_to_bool(trigger_u: str) -> bool | None:
-        if trigger_u == "ON":
-            return True
-        if trigger_u == "OFF":
-            return False
-        return None
-    
-    def _mqtt_log_non_motion(
-        self,
-        *,
-        topic: str,
-        cam_id: str,
-        sensor_key: str,
-        value: bool,
-        payload: dict[str, Any],
-    ) -> None:
-        _LOGGER.debug(
-            "BI MQTT: topic=%s cam_id=%s event_type=%s value=%s payload_keys=%s",
-            topic,
-            cam_id,
-            sensor_key,
-            value,
-            sorted(payload.keys()),
-        )
-    
-    async def _mqtt_handle_motion_message(
-        self,
-        *,
-        topic: str,
-        cam_id: str,
-        payload: dict[str, Any],
-        is_system: bool,
-        value: bool,
-    ) -> None:
-        """Handle Motion / Motion_A / Motion_B, including memo-driven AI sensors."""
-        # AI memo-driven motion sensors (camera topics only)
-        if is_system:
-            return
-    
-        memo = str(payload.get("memo") or "").strip()
-        motion_key = SENSOR_MOTION_NAME.lower()
-        motion_k = mqtt_key(topic, motion_key)
-    
-        if not value:
-            # Turn off AI sensors, but KEEP last memo/labels/etc (keep-last behavior).
-            self._clear_ai_motion_values(topic)
-            return
-    
-        labels_set = self._parse_memo_labels(memo)
-        labels_list = sorted(labels_set)
-        ts = dt_util.utcnow().isoformat()
-    
-        person_matched, vehicle_matched, animal_matched, combined = _match_ai_categories(
-            labels_set,
-            self._ai_person_labels,
-            self._ai_vehicle_labels,
-            self._ai_animal_labels,
-        )
-    
-        # Always store memo/labels on generic Motion sensor when motion turns ON.
-        self._set_mqtt(
-            motion_k,
-            value=True,  # motion is ON
-            memo=memo,
-            labels=labels_list,
-            matched_labels=combined,
-            ts=ts,
-        )
-    
-        _LOGGER.debug(
-            "BI MQTT: topic=%s cam_id=%s event_type=%s value=%s memo=%r labels=%s matched=%s ts=%s",
-            topic,
-            cam_id,
-            motion_key,
-            value,
-            memo,
-            labels_list,
-            combined,
-            ts,
-        )
-    
-        # Clear category states on every motion-ON update so they don't stay True
-        # across consecutive "on" messages when the new memo no longer matches.
-        self._clear_ai_motion_values(topic)
-    
-        if person_matched:
-            self._set_ai_category(
-                topic,
-                AI_PERSON_MOTION,
-                memo=memo,
-                labels_list=labels_list,
-                matched=person_matched,
-                ts=ts,
-            )
-        if vehicle_matched:
-            self._set_ai_category(
-                topic,
-                AI_VEHICLE_MOTION,
-                memo=memo,
-                labels_list=labels_list,
-                matched=vehicle_matched,
-                ts=ts,
-            )
-        if animal_matched:
-            self._set_ai_category(
-                topic,
-                AI_ANIMAL_MOTION,
-                memo=memo,
-                labels_list=labels_list,
-                matched=animal_matched,
-                ts=ts,
-            )
-
-        self._record_last_motion_event(
-            camera_id=cam_id,
-            memo=memo,
-            labels_list=labels_list,
-            combined=combined,
-            person_matched=person_matched,
-            vehicle_matched=vehicle_matched,
-            animal_matched=animal_matched,
-            ts=ts,
-        )
-            
+    @callback
     def process_mqtt_message(self, message: ReceiveMessage) -> None:
-        """Decode an MQTT message and schedule async processing."""
-        raw = message.payload
-        if not raw:
-            return
-
-        text = (
-            raw.decode("utf-8", errors="replace").strip()
-            if isinstance(raw, (bytes, bytearray))
-            else str(raw).strip()
-        )
-        if not text:
-            return
-
+        """Take in a message Blue Iris sent for a camera, or for itself (the "System" topic)."""
         try:
-            payload = json.loads(text)
-        except JSONDecodeError:
-            _LOGGER.debug("Ignoring non-JSON MQTT payload topic=%s payload=%r", message.topic, text)
+            payload = json.loads(message.payload)
+        except (ValueError, RecursionError) as err:
+            _LOGGER.debug("Ignoring an MQTT message on %s that is no JSON: %s", message.topic, type(err).__name__)
             return
-        except Exception:  # noqa: BLE001
-            _LOGGER.exception("Failed decoding MQTT payload topic=%s payload=%r", message.topic, text)
-            return
-
         if not isinstance(payload, dict):
-            _LOGGER.debug("Ignoring non-dict JSON payload topic=%s payload=%r", message.topic, payload)
+            _LOGGER.debug("Ignoring an MQTT message on %s that is none of Blue Iris's", message.topic)
+            return
+        camera_id = camera_of_topic(message.topic)
+        is_system = camera_id.strip().lower() == MQTT_SYSTEM.lower()
+        # Blue Iris has changed its profile or schedule. Such a message may hold nothing else.
+        changed = is_system and ("profile" in payload or "schedule" in payload)
+        if changed and "type" not in payload and "trigger" not in payload:
+            self.async_schedule_refresh()
             return
 
-        self.hass.create_task(
-            self._async_process_mqtt_message(message.topic, payload),
-            name=f"{DOMAIN}_mqtt_message",
-        )
-
-    async def _async_push_mqtt_update(self) -> None:
-        """Push updated MQTT state into coordinator data without polling the API."""
-        if self.data is None:
+        change = sensor_change(payload)
+        said = payload.get("type"), payload.get("trigger")
+        if change is None:
+            _LOGGER.debug("Ignoring a message on %s that changes no sensor: type=%r trigger=%r", message.topic, *said)
             return
+        sensors, on = change
+        _LOGGER.debug("BI MQTT: topic=%s type=%r trigger=%r sensors=%s", message.topic, *said, sensors)
+        for sensor in sensors:
+            self._set(camera_id, sensor, on)
+        if changed:
+            self.async_schedule_refresh()
+        if SENSOR_MOTION_NAME in sensors:
+            self._take_in_motion(camera_id, on, str(payload.get("memo") or "").strip())
+            if on:
+                self._async_push_mqtt_update()  # at once, so each detection is an event of its own
+                return
+        self._mqtt_debouncer.async_schedule_call()
 
-        self.async_set_updated_data(
-            replace(
-                self.data,
-                mqtt=dict(self._mqtt),
-                last_motion_events=dict(self._last_motion_events),
+    def _set(self, camera_id: CameraId, sensor: str, on: bool) -> None:
+        """Turn a sensor on or off; the rest of what is known stays."""
+        state = self.mqtt_states.setdefault(_state_key(camera_id, sensor), MqttEventState(value=on))
+        state.value = on
+
+    def _take_in_motion(self, camera_id: CameraId, on: bool, memo: str) -> None:
+        """Set the Person, Vehicle and Animal sensors, and record the motion event. The end of motion keeps the memos."""
+        for category in AI_CATEGORIES:
+            # Also when motion goes on: the memo may name another category than the message before.
+            self._set(camera_id, category, False)
+        if not on:
+            return
+        labels = sorted(parse_memo_labels(memo))
+        matched = match_categories(set(labels), self._config.ai_labels)
+        event = motion_event(memo, labels, matched, dt_util.utcnow().isoformat())
+        _LOGGER.debug("BI MQTT: motion on %s: memo=%r labels=%s matched=%s", camera_id, memo, labels, matched)
+        for sensor, its_labels in {SENSOR_MOTION_NAME: event.matched_labels or [], **matched}.items():
+            self.mqtt_states[_state_key(camera_id, sensor)] = MqttEventState(
+                value=True, memo=memo, labels=labels, matched_labels=its_labels, last_detection=event.last_detection
             )
-        )
+        self._last_motion_events[_camera_key(camera_id)] = event
 
-    @staticmethod
-    def _config_from_entry(entry: ConfigEntry) -> BlueIrisConfig:
-        """Build config from entry, ensuring option lists default to [].
+    @callback
+    def _async_push_mqtt_update(self) -> None:
+        """Show what MQTT said, without polling."""
+        self._heard_since_failure = not self.last_update_success
+        self.async_update_listeners()
 
-        Fixes:
-        - Use DEFAULT_PORT (not hardcoded 80)
-        - Default allowed_* option lists to [] (not None)
+    async def _async_reread[T](self, what: str, read: Callable[[], Awaitable[T]], known: T) -> T:
+        """Read something again that changes rarely. When it doesn't come, what is known stays until a later update.
+
+        The first load knows nothing yet, so it fails.
         """
-        data = entry.data
-        options = entry.options
+        try:
+            fresh = await read()
+        except BlueIrisError as err:
+            if self.data is None or self._closed or isinstance(err, BlueIrisAuthError):
+                raise
+            _LOGGER.log(
+                logging.DEBUG if what in self._not_reread else logging.WARNING,
+                "Blue Iris didn't give its %s, so the last one stays; it is asked again at each update: %s",
+                what,
+                err,
+            )
+            self._not_reread.add(what)
+            return known
+        self._not_reread.discard(what)
+        return fresh
 
-        return BlueIrisConfig(
-            host=str(data.get(CONF_HOST, "")).strip(),
-            port=int(data.get(CONF_PORT, DEFAULT_PORT)),
-            ssl=bool(data.get(CONF_SSL, False)),
-            verify_ssl=bool(data.get(CONF_VERIFY_SSL, False)),
-            username=str(data.get(CONF_USERNAME, "")),
-            password=str(data.get(CONF_PASSWORD, "")),
-            stream_type=str(options.get(CONF_STREAM_TYPE, DEFAULT_STREAM_TYPE)),
-            support_stream=bool(options.get(CONF_SUPPORT_STREAM, False)),
-            hold_profile_changes=bool(options.get(CONF_HOLD_PROFILE_CHANGES, DEFAULT_HOLD_PROFILE_CHANGES)),
-            allowed_camera=options.get(CONF_ALLOWED_CAMERA, []),
-            allowed_profile=options.get(CONF_ALLOWED_PROFILE, []),
-            allowed_schedule=options.get(CONF_ALLOWED_SCHEDULE, []),
-            allowed_motion_sensor=options.get(CONF_ALLOWED_MOTION_SENSOR, []),
-            allowed_audio_sensor=options.get(CONF_ALLOWED_AUDIO_SENSOR, []),
-            allowed_connectivity_sensor=options.get(CONF_ALLOWED_CONNECTIVITY_SENSOR, []),
-            allowed_dio_sensor=options.get(CONF_ALLOWED_DIO_SENSOR, []),
-            allowed_external_sensor=options.get(CONF_ALLOWED_EXTERNAL_SENSOR, []),
-            ai_person_labels=_normalize_label_list(options.get(CONF_AI_PERSON_LABELS)),
-            ai_vehicle_labels=_normalize_label_list(options.get(CONF_AI_VEHICLE_LABELS)),
-            ai_animal_labels=_normalize_label_list(options.get(CONF_AI_ANIMAL_LABELS)),
-        )
+    async def _async_read_login_data(self) -> None:
+        """Read the installed and newest versions, the user's rights and the lists of profiles and schedules."""
+        await self.api.refresh_login_data()
+        self._last_login_refresh = dt_util.utcnow()
 
-    @staticmethod
-    def _parse_memo_labels(memo: str) -> set[str]:
-        """Return lowercased label tokens found in memo string (exact-match ready)."""
-        if not memo:
-            return set()
-
-        memo_l = memo.strip().lower().replace("-", "_")
-        memo_l = re.sub(r"[,\|;/]+", " ", memo_l)
-
-        labels: set[str] = set()
-
-        for m in re.finditer(r"([a-z_][a-z0-9_]*)\s*[:=]\s*([0-9.]+%?)?", memo_l):
-            labels.add(m.group(1))
-
-        for m in re.finditer(r"([a-z_][a-z0-9_]*)\s*\(\s*[0-9.]+%?\s*\)", memo_l):
-            labels.add(m.group(1))
-
-        for token in re.split(r"\s+", memo_l):
-            token = token.strip().strip("()[]{}<>\"'")
-            if not token:
-                continue
-            if re.fullmatch(r"[0-9.]+%?", token):
-                continue
-            if re.fullmatch(r"[a-z_][a-z0-9_]*", token):
-                labels.add(token)
-
-        return labels
+    async def _async_read_cameras(self) -> dict[CameraId, CameraData]:
+        """Read the camera list. A camera it no longer holds is gone, and what was known about it with it."""
+        cameras = {camera.id: camera for camera in await self.api.fetch_camlist()}
+        self._last_camlist_refresh = dt_util.utcnow()
+        for camera in cameras.values():
+            # The list says whether a camera is connected; MQTT updates it in between. Without a word it stays as it was.
+            online = optional_bool(camera.data.get(BI_ATTR_IS_ONLINE))
+            if online is not None:
+                self.mqtt_states[_state_key(camera.id, SENSOR_CONNECTIVITY_NAME)] = MqttEventState(value=online)
+        for camera_id in (self.data.cameras if self.data is not None else {}).keys() - cameras.keys():
+            for key in [key for key in self.mqtt_states if key[0] == _camera_key(camera_id)]:
+                del self.mqtt_states[key]
+            self._last_motion_events.pop(_camera_key(camera_id), None)
+        return cameras
 
     async def _async_update_data(self) -> BlueIrisData:
         """Fetch data from Blue Iris."""
         try:
-            try:
-                status = await self.api.fetch_status()
-            except Exception as err:
-                _LOGGER.warning("Blue Iris status fetch failed (%r); retrying once...", err)
-                await asyncio.sleep(0.5)
-                try:
-                    status = await self.api.fetch_status()
-                except Exception as err2:
-                    raise UpdateFailed(f"Blue Iris status fetch failed after retry: {err2}") from err2
+            # The client already retries a read once; a second retry here would stack.
+            status = await self.api.fetch_status()
+
+            uptime = uptime_seconds(status.get("uptime"))
+            # A lower uptime: Blue Iris restarted (for example to install an update), maybe as a new version.
+            restarted = uptime is not None and self._last_uptime is not None and uptime < self._last_uptime
+            if uptime is not None:
+                self._last_uptime = uptime
+
+            now = dt_util.utcnow()
+            if restarted:
+                self._last_login_refresh = now - LOGIN_REFRESH_INTERVAL
+            login_data_due = now - self._last_login_refresh >= LOGIN_REFRESH_INTERVAL
+            camlist_due = (
+                self.data is None
+                or not self.data.cameras
+                or now - self._last_camlist_refresh > CAMLIST_REFRESH_INTERVAL
+            )
+            if login_data_due or camlist_due:
+                self.async_publish(status=status)  # shown now: the reads that follow may be slow
+            if login_data_due:
+                await self._async_reread(LOGIN_DATA, self._async_read_login_data, None)
 
             await self._ensure_mqtt_subscription()
 
-            now = dt_util.utcnow()
-            needs_camlist = (self.data is None) or (not self.data.cameras) or (
-                now - self._last_camlist_refresh > CAMLIST_REFRESH_INTERVAL
-            )
-
-            if needs_camlist:
-                camlist = await self.api.fetch_camlist()
-                self._last_camlist_refresh = now
-                cameras = {c.id: c for c in camlist}
-            else:
-                cameras = dict(self.data.cameras)
-
-            login_data = self.api.data or {}
-            system_name = self.api.system_name
-
-            server_version = None
-            new_version = None
-            if isinstance(login_data, dict):
-                server_version = login_data.get("version")
-                new_version = login_data.get("newversion")
+            cameras = self.data.cameras if self.data is not None else {}
+            if camlist_due:
+                cameras = await self._async_reread(CAMERA_LIST, self._async_read_cameras, cameras)
 
             self.consecutive_failures = 0
             self.auth_failures = 0
+            self.failure = None
             self.last_success_time = dt_util.utcnow()
-
-            return BlueIrisData(
-                status=status or {},
-                data=login_data,
-                system_name=system_name,
-                server_version=server_version,
-                new_version=new_version,
+            data = BlueIrisData(
+                status=self.api.status,  # as it is now: a command may have been answered during the reads
+                data=self.api.data,
+                system_name=self.api.system_name,
                 cameras=cameras,
-                mqtt=self._mqtt,
-                last_motion_events=dict(self._last_motion_events),
-                base_url=self.api.base_url,
-                session_id=self.api.session_id,
             )
-
-        except UpdateFailed as err:
-            self.consecutive_failures += 1
-            msg = str(err)
-            if _looks_like_auth_failure(msg):
-                self.auth_failures += 1
-            raise
+            if self.data is not None and not self._closed:
+                # Its entities described the server's device once, when they were made; an update of Blue Iris comes later.
+                dr.async_get(self.hass).async_update_device(self.server_device_id, sw_version=data.server_version)
+            return data
 
         except Exception as err:
+            if self._closed and self.data is not None:
+                return self.data  # unloaded meanwhile: nothing more to read, to report or to ask for
             self.consecutive_failures += 1
-            msg = str(err)
-            if _looks_like_auth_failure(msg):
+            self.failure = err
+            if isinstance(err, BlueIrisAuthError):
+                # Only a fresh login that Blue Iris refused: stop polling and ask for new credentials.
                 self.auth_failures += 1
+                raise ConfigEntryAuthFailed(str(err)) from err
             raise UpdateFailed(str(err)) from err
+
+    @callback
+    def _async_refresh_finished(self) -> None:
+        """Show every update that failed; the entities fed by MQTT then wait for a new message.
+
+        Home Assistant tells the entities of the first failure in a row only: that one twice then, with the same states.
+        """
+        self._heard_since_failure = False
+        if not self.last_update_success:
+            self.async_update_listeners()

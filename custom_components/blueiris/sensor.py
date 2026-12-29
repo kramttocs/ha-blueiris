@@ -2,272 +2,174 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from datetime import datetime, timedelta
 from typing import Any
 
 from homeassistant.components.sensor import (
     SensorDeviceClass,
     SensorEntity,
-    SensorEntityDescription,
+    SensorStateClass,
 )
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.const import UnitOfTime
+from homeassistant.const import PERCENTAGE, EntityCategory
 from homeassistant.core import HomeAssistant
-from homeassistant.helpers.device_registry import DeviceInfo
-from homeassistant.helpers.entity import EntityCategory
-from homeassistant.helpers.update_coordinator import CoordinatorEntity
+from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
+from homeassistant.util import dt as dt_util
 
-from .coordinator import BlueIrisData, BlueIrisDataUpdateCoordinator, CameraLastMotionEvent
-from .helpers.const import DOMAIN, SENSOR_MOTION_NAME
-from .helpers.device import camera_device_info, camera_model, server_device_info
-from .helpers.entity import base_name, is_allowed
+from .api.blue_iris_api import uptime_seconds
+from .coordinator import BlueIrisDataUpdateCoordinator
+from .entity import BlueIrisCameraEventEntity, BlueIrisServerEntity
+from .errors import BlueIrisError
+from .helpers.entity import cameras_with_motion
+from .models.ids import CameraId
 
-
-@dataclass(frozen=True, kw_only=True)
-class BlueIrisSensorEntityDescription(SensorEntityDescription):
-    """Describes a Blue Iris sensor entity."""
-
-
-CONNECTION_HEALTH_DESCRIPTION = BlueIrisSensorEntityDescription(
-    key="connection_health",
-    name="Connection Health",
-    icon="mdi:heart-pulse",
-)
-
-UPTIME_DESCRIPTION = BlueIrisSensorEntityDescription(
-    key="uptime",
-    name="Uptime",
-    device_class=SensorDeviceClass.DURATION,
-    native_unit_of_measurement=UnitOfTime.SECONDS,
-    suggested_unit_of_measurement=UnitOfTime.HOURS,
-    icon="mdi:timer-outline",
-    entity_category=EntityCategory.DIAGNOSTIC,
-)
-
-LAST_MOTION_EVENT_DESCRIPTION = BlueIrisSensorEntityDescription(
-    key="last_motion_event",
-    name="Last Motion Event",
-    icon="mdi:image-search",
-)
-
-
-def _motion_sensor_enabled(coordinator: BlueIrisDataUpdateCoordinator, camera_id: str) -> bool:
-    """Return True when the camera's Motion sensor is allowed/created."""
-    allowed = coordinator.api.config.allowed_motion_sensor
-    return is_allowed(allowed, camera_id)
-
-
-def _parse_uptime(value: str) -> int | None:
-    """Convert Blue Iris D:HH:MM:SS uptime to seconds."""
-    parts = value.split(":")
-
-    if len(parts) != 4:
-        return None
-
-    try:
-        days, hours, minutes, seconds = map(int, parts)
-    except ValueError:
-        return None
-
-    return (
-        days * 86400
-        + hours * 3600
-        + minutes * 60
-        + seconds
-    )
+# Reads come from the coordinator: no limit.
+PARALLEL_UPDATES = 0
 
 
 async def async_setup_entry(
     hass: HomeAssistant,
     entry: ConfigEntry,
-    async_add_entities,
+    async_add_entities: AddConfigEntryEntitiesCallback,
 ) -> None:
     """Create server-level and per-camera sensors for the config entry."""
-    coordinator: BlueIrisDataUpdateCoordinator = hass.data[DOMAIN][entry.entry_id]
-    entities: list[SensorEntity] = [
-        BlueIrisConnectionHealthSensor(coordinator, entry),
-        BlueIrisServerUptimeSensor(coordinator, entry),
-    ]
-
-    if coordinator.data is not None:
-        for cam_id, cam in coordinator.data.cameras.items():
-            if cam.is_system:
-                continue
-            if not _motion_sensor_enabled(coordinator, cam_id):
-                continue
-            entities.append(BlueIrisCameraLastMotionEventSensor(coordinator, cam_id))
-
-    async_add_entities(entities)
+    coordinator: BlueIrisDataUpdateCoordinator = entry.runtime_data
+    async_add_entities(
+        [
+            BlueIrisConnectionHealthSensor(coordinator),
+            BlueIrisServerUptimeSensor(coordinator),
+            BlueIrisServerPercentageSensor(coordinator, "cpu", "cpu"),
+            BlueIrisServerPercentageSensor(coordinator, "memory_usage", "memload"),
+            *(BlueIrisCameraLastMotionEventSensor(coordinator, camera) for camera in cameras_with_motion(coordinator)),
+        ]
+    )
 
 
-class BlueIrisConnectionHealthSensor(
-    CoordinatorEntity[BlueIrisData],
-    SensorEntity,
-):
+def percentage(value: object) -> float | int | None:
+    """Read a percentage Blue Iris sends as a number or as text such as '47%'; None for anything else."""
+    if isinstance(value, bool) or not isinstance(value, (int, float, str)):
+        return None
+    try:
+        number = float(value.strip().removesuffix("%") if isinstance(value, str) else value)
+    except ValueError, OverflowError:
+        return None
+    if not 0 <= number <= 100:
+        return None
+    return int(number) if number.is_integer() else number
+
+
+class BlueIrisConnectionHealthSensor(BlueIrisServerEntity, SensorEntity):
     """Reports connection / update health for the integration."""
 
-    entity_description = CONNECTION_HEALTH_DESCRIPTION
-    _attr_has_entity_name = True
+    _attr_translation_key = "connection_health"
+    _attr_device_class = SensorDeviceClass.ENUM
 
-    def __init__(self, coordinator: BlueIrisDataUpdateCoordinator, entry: ConfigEntry) -> None:
+    def __init__(self, coordinator: BlueIrisDataUpdateCoordinator) -> None:
         """Initialize the connection health sensor with a stable unique id."""
-        super().__init__(coordinator)
-        self._entry = entry
-        self._attr_unique_id = f"{entry.entry_id}_connection_health"
+        super().__init__(coordinator, f"{coordinator.entry.entry_id}_connection_health")
+        self._attr_options = ["connected", "unhealthy"]
 
     @property
-    def device_info(self) -> DeviceInfo:
-        """Attach this sensor under the integration server device."""
-        data = self.coordinator.data
-        system_name = data.system_name if data else None
-        name = (system_name or self._entry.title or "BlueIris").strip()
-
-        return server_device_info(
-            self._entry.entry_id,
-            name=f"{name} Server",
-            sw_version=(data.server_version if data else None),
-        )
+    def available(self) -> bool:
+        """Always available: this sensor reports the connection, including when it fails."""
+        return True
 
     @property
     def native_value(self) -> str:
-        """Return the high-level connectivity state for the integration."""
-        auth_failures = getattr(self.coordinator, "auth_failures", 0)
-        consecutive_failures = getattr(self.coordinator, "consecutive_failures", 0)
+        """Return whether the last update worked; the attributes say why it did not."""
+        return "connected" if self.coordinator.last_update_success else "unhealthy"
 
+    def _why_unhealthy(self) -> dict[str, str]:
+        """The reason the last update failed, and what was answered or missing; empty when it worked."""
         if self.coordinator.last_update_success:
-            return "connected"
-        if auth_failures > 0:
-            return "auth_failed"
-        if consecutive_failures > 0:
-            return "server_unreachable"
-        return "reconnecting"
+            return {}
+        failure = self.coordinator.failure
+        if failure is None:
+            return {"reason": "reconnecting"}  # interrupted before Blue Iris answered; the next update settles it
+        reason = failure.health if isinstance(failure, BlueIrisError) else BlueIrisError.health
+        return {"reason": reason, "last_error": str(failure)}
 
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
         """Helpful attributes for dashboards and troubleshooting."""
-        data = self.coordinator.data
-        status = data.status if data else {}
-        login_data = data.data if data else {}
-
+        coordinator, data = self.coordinator, self.coordinator.data
+        worked = coordinator.last_success_time
         return {
-            "last_update_success": self.coordinator.last_update_success,
-            "last_success_time": self.coordinator.last_success_time.isoformat()
-            if getattr(self.coordinator, "last_success_time", None)
-            else None,
-            "consecutive_failures": getattr(self.coordinator, "consecutive_failures", 0),
-            "auth_failures": getattr(self.coordinator, "auth_failures", 0),
-            "session_id": data.session_id if data else None,
-            "base_url": data.base_url if data else None,
-            "system_name": data.system_name if data else None,
-            "bi_version": login_data.get("version"),
-            "bi_new_version": data.new_version if data else None,
-            "profile": status.get("profile"),
-            "schedule": status.get("schedule"),
+            **self._why_unhealthy(),
+            "last_update_success": coordinator.last_update_success,
+            "last_success_time": worked.isoformat() if worked else None,
+            "consecutive_failures": coordinator.consecutive_failures,
+            "auth_failures": coordinator.auth_failures,
+            "base_url": coordinator.api.base_url,
+            "system_name": data.system_name,
+            "bi_version": data.server_version,
+            "bi_new_version": data.new_version,
+            "profile": data.status.get("profile"),
+            "schedule": data.status.get("schedule"),
         }
 
 
-class BlueIrisServerUptimeSensor(
-    CoordinatorEntity[BlueIrisData],
-    SensorEntity,
-):
-    """Reports Blue Iris software uptime."""
+class BlueIrisServerUptimeSensor(BlueIrisServerEntity, SensorEntity):
+    """Reports when Blue Iris last started."""
 
-    entity_description = UPTIME_DESCRIPTION
-    _attr_has_entity_name = True
+    _attr_translation_key = "uptime"
+    _attr_device_class = SensorDeviceClass.UPTIME
+    _attr_entity_category = EntityCategory.DIAGNOSTIC
 
-    def __init__(
-        self,
-        coordinator: BlueIrisDataUpdateCoordinator,
-        entry: ConfigEntry,
-    ) -> None:
+    def __init__(self, coordinator: BlueIrisDataUpdateCoordinator) -> None:
         """Initialize the Blue Iris uptime sensor."""
-        super().__init__(coordinator)
-        self._entry = entry
-        self._attr_unique_id = f"{entry.entry_id}_uptime"
+        super().__init__(coordinator, f"{coordinator.entry.entry_id}_uptime")
 
     @property
-    def device_info(self) -> DeviceInfo:
-        """Attach this sensor under the integration server device."""
-        data = self.coordinator.data
-        system_name = data.system_name if data else None
-        name = (system_name or self._entry.title or "BlueIris").strip()
+    def native_value(self) -> datetime | None:
+        """Return when Blue Iris started, from the uptime it reports (Home Assistant keeps it steady between polls)."""
+        seconds = uptime_seconds(self.coordinator.data.status.get("uptime"))
+        return dt_util.utcnow() - timedelta(seconds=seconds) if seconds is not None else None
 
-        return server_device_info(
-            self._entry.entry_id,
-            name=f"{name} Server",
-            sw_version=(data.server_version if data else None),
-        )
+
+class BlueIrisServerPercentageSensor(BlueIrisServerEntity, SensorEntity):
+    """How busy the processor, or how full the memory, of Blue Iris's computer is, as Blue Iris reports it."""
+
+    _attr_native_unit_of_measurement = PERCENTAGE
+    _attr_state_class = SensorStateClass.MEASUREMENT
+    _attr_entity_category = EntityCategory.DIAGNOSTIC
+
+    def __init__(self, coordinator: BlueIrisDataUpdateCoordinator, key: str, field: str) -> None:
+        """Read this field of Blue Iris's status."""
+        super().__init__(coordinator, f"{coordinator.entry.entry_id}_{key}")
+        self._attr_translation_key = key
+        self._field = field
 
     @property
-    def native_value(self) -> int | None:
-        """Return Blue Iris software uptime in seconds."""
-        data = self.coordinator.data
-        if not data:
-            return None
-
-        uptime = data.status.get("uptime")
-        if not uptime:
-            return None
-
-        return _parse_uptime(str(uptime))
+    def native_value(self) -> float | int | None:
+        """Return the percentage from the last status read, or None when Blue Iris sent none."""
+        return percentage(self.coordinator.data.status.get(self._field))
 
 
-class BlueIrisCameraLastMotionEventSensor(CoordinatorEntity[BlueIrisData], SensorEntity):
+class BlueIrisCameraLastMotionEventSensor(BlueIrisCameraEventEntity, SensorEntity):
     """High-level per-camera latest motion event sensor."""
 
-    entity_description = LAST_MOTION_EVENT_DESCRIPTION
-    _attr_has_entity_name = True
+    _attr_translation_key = "last_motion_event"
 
-    def __init__(self, coordinator: BlueIrisDataUpdateCoordinator, camera_id: str) -> None:
-        super().__init__(coordinator)
-        self.camera_id = camera_id
-        self._attr_unique_id = f"{coordinator.entry.entry_id}_{camera_id}_last_motion_event"
-
-    @property
-    def _camera(self):
-        data = self.coordinator.data
-        if not data:
-            return None
-        return data.cameras.get(self.camera_id)
-
-    @property
-    def _event(self) -> CameraLastMotionEvent | None:
-        data = self.coordinator.data
-        if not data:
-            return None
-        return data.last_motion_events.get(self.camera_id)
-
-    @property
-    def device_info(self) -> DeviceInfo:
-        cam = self._camera
-        return camera_device_info(
-            self.coordinator.entry.entry_id,
-            self.camera_id,
-            name=f"{base_name(self.coordinator)} {cam.name if cam else self.camera_id}",
-            model=camera_model(cam.type if cam else None),
-            server_device_id=self.coordinator.server_device_id,
-        )
-
-    @property
-    def available(self) -> bool:
-        cam = self._camera
-        return cam is not None and self.coordinator.last_update_success
+    def __init__(self, coordinator: BlueIrisDataUpdateCoordinator, camera_id: CameraId) -> None:
+        """Initialize the camera's last motion event sensor."""
+        super().__init__(coordinator, camera_id, f"{coordinator.entry.entry_id}_{camera_id}_last_motion_event")
 
     @property
     def native_value(self) -> str | None:
-        event = self._event
+        """Return what was seen last."""
+        event = self.coordinator.get_last_motion_event(self.camera_id)
         return event.state if event is not None else None
 
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
-        event = self._event
+        """Return the event's details."""
+        event = self.coordinator.get_last_motion_event(self.camera_id)
         if event is None:
             return {"camera_id": self.camera_id, "last_detection": None}
-
         return {
             "camera_id": self.camera_id,
             "event_type": event.event_type,
-            "snapshot_url": event.snapshot_url,
             "last_detection": event.last_detection,
             "memo": event.memo,
             "labels": event.labels,

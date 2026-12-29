@@ -1,56 +1,54 @@
-"""MQTT helpers for the Blue Iris integration.
-
-Centralizes topic parsing / construction and the canonical key used for MQTT-derived states.
-
-Pure refactor helper (no behavior change intended).
-"""
+"""Blue Iris's MQTT messages: their topics, and what a message says about a camera."""
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from typing import Any
+
+from ..models.ids import CameraId
+from .const import (
+    MQTT_ROOT,
+    MQTT_STATUS,
+    SENSOR_AUDIO_NAME,
+    SENSOR_CONNECTIVITY_NAME,
+    SENSOR_DIO_NAME,
+    SENSOR_EXTERNAL_NAME,
+    SENSOR_MOTION_NAME,
+)
+
+_SENSORS = {
+    "audio": SENSOR_AUDIO_NAME,
+    "connectivity": SENSOR_CONNECTIVITY_NAME,
+    "dio": SENSOR_DIO_NAME,
+    "external": SENSOR_EXTERNAL_NAME,
+}
+# The sensors of what can trigger a camera.
+_TRIGGERED = (SENSOR_MOTION_NAME, *(sensor for sensor in _SENSORS.values() if sensor != SENSOR_CONNECTIVITY_NAME))
 
 
-@dataclass(frozen=True, slots=True)
-class ParsedTopic:
-    """Parsed Blue Iris MQTT topic.
+def subscription_topic(system_name: str) -> str:
+    """The topic of every camera of a server, and of the server itself."""
+    return f"{MQTT_ROOT}/{system_name}/+/{MQTT_STATUS}"
 
-    Expected shape: <root>/<server>/<camera_id>/<suffix>
+
+def camera_of_topic(topic: str) -> CameraId:
+    """The camera's ID in the topic of a message the subscription let through."""
+    return CameraId(topic.split("/")[-2])
+
+
+def sensor_change(payload: dict[str, Any]) -> tuple[list[str], bool] | None:
+    """Which sensors a message turns on or off, or None when it changes none.
+
+    `type` is Blue Iris's &TYPE: what has triggered the camera, with commas in between, such as "External" or
+    "External,Motion,Zone A". The manual's own form for motion in a zone is "MOTION_A".
+
+    OFF comes once, when nothing triggers the camera any more, and may name the latest alert's source alone. So it ends
+    them all. Only Connectivity has an OFF of its own.
     """
-
-    root: str
-    server: str
-    camera_id: str
-    suffix: str
-
-    @property
-    def is_system(self) -> bool:
-        """Return True when the parsed topic targets the Blue Iris system channel."""
-        return self.camera_id.lower() == "system"
-
-
-def parse_topic(topic: str) -> ParsedTopic | None:
-    """Parse a BI MQTT topic.
-
-    Returns None when the topic does not match the expected 4-segment format.
-    """
-    parts = topic.split("/")
-    if len(parts) != 4:
-        return None
-    return ParsedTopic(root=parts[0], server=parts[1], camera_id=parts[2], suffix=parts[3])
-
-
-def mqtt_key(topic: str, event_type: str) -> str:
-    """Canonical key for MQTT-derived states."""
-    return f"{topic}::{event_type}".lower()
-
-
-def topic_for_camera(mqtt_root: str, system_name: str, camera_id: str, *, suffix: str) -> str:
-    """Build the per-camera BI MQTT topic."""
-    server = (system_name or "").strip()
-    return f"{mqtt_root}/{server}/{camera_id}/{suffix}"
-
-
-def subscription_topic(mqtt_root: str, system_name: str, *, suffix: str) -> str:
-    """Build the subscription topic (wildcard camera segment)."""
-    server = (system_name or "").strip()
-    return f"{mqtt_root}/{server}/+/{suffix}"
+    kinds = [kind.strip().lower() for kind in str(payload.get("type")).split(",")]
+    sensors = [sensor for kind, sensor in _SENSORS.items() if kind in kinds]
+    if any(kind.startswith("motion") for kind in kinds):
+        sensors.append(SENSOR_MOTION_NAME)
+    trigger = str(payload.get("trigger")).strip().upper()
+    if trigger == "OFF":
+        return (sensors if sensors == [SENSOR_CONNECTIVITY_NAME] else list(_TRIGGERED)), False
+    return (sensors, True) if sensors and trigger == "ON" else None

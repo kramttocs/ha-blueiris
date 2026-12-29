@@ -5,6 +5,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 
+from .ids import CameraId
+
 
 @dataclass(slots=True)
 class CameraData:
@@ -14,13 +16,13 @@ class CameraData:
     a stable, normalized view of Blue Iris camera metadata without repeatedly
     interpreting the raw camlist payload.
     """
+
     data: dict[str, Any]  # raw BI dict (kept for diagnostics/debug)
-    id: str
+    id: CameraId
     name: str
     has_audio: bool
     is_online: bool
-    is_active: bool
-    is_enabled: bool
-    group_cameras: list[str] | None  # list for groups, None for non-groups
+    group_cameras: list[CameraId] | None  # list for groups, None for non-groups
     is_system: bool
     type: int
+    has_ptz: bool | None  # None when Blue Iris doesn't say

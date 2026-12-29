@@ -27,18 +27,6 @@ move_to_preset:
           step: 1
           mode: box
 
-reload:
-  name: Reload
-  description: Reload one Blue Iris config entry, or all entries if no entry_id is provided.
-  fields:
-    entry_id:
-      name: Config entry ID
-      description: The config entry ID to reload. If omitted, all Blue Iris entries are reloaded.
-      example: 01KJNTBTYN82YCCX7WB5J2J3CT
-      required: false
-      selector:
-        text:
-
 latest_motion_event_snapshot:
   name: Latest Motion Event Snapshot
   description: Saves the latest Blue Iris alert image for the selected camera and returns motion event metadata. The alert search currently looks back up to 24 hours.
