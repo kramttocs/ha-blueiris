@@ -191,9 +191,11 @@ MQTT_ROOT_DEFAULT: Final[str] = "BlueIris"
 MQTT_TOPIC_STATUS_SUFFIX = "Status"
 MQTT_TOPIC_SYSTEM_SEGMENT = "System"
 
-# BI payload "type" -> your internal sensor key
+# BI trigger source -> your internal sensor key. &TYPE lists every source of the
+# alert, e.g. "ONVIF,Motion,Zone A".
 MQTT_TYPE_TO_SENSOR_KEY = {
     "motion": SENSOR_MOTION_NAME,
+    "onvif": SENSOR_MOTION_NAME,
     "audio": SENSOR_AUDIO_NAME,
     "connectivity": SENSOR_CONNECTIVITY_NAME,
     "dio": SENSOR_DIO_NAME,

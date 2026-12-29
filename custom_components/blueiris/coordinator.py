@@ -492,27 +492,29 @@ class BlueIrisDataUpdateCoordinator(DataUpdateCoordinator[BlueIrisData]):
             return
     
         event_type_l, trigger_u = self._mqtt_extract_type_and_trigger(payload)
-        sensor_key, is_motion = self._mqtt_resolve_sensor_key(event_type_l)
-        if not sensor_key:
+        sensor_keys = self._mqtt_resolve_sensor_keys(event_type_l)
+        if not sensor_keys:
+            _LOGGER.debug("BI MQTT: topic=%s ignored, no known trigger source in type=%r", topic, event_type_l)
             return
     
         value = self._mqtt_trigger_to_bool(trigger_u)
         if value is None:
             return
     
-        # Always update the sensor state keyed off topic+sensor_key.
-        self._set_mqtt(mqtt_key(topic, sensor_key), value=value)
+        for sensor_key in sensor_keys:
+            # Always update the sensor state keyed off topic+sensor_key.
+            self._set_mqtt(mqtt_key(topic, sensor_key), value=value)
     
-        if is_motion:
-            await self._mqtt_handle_motion_message(
-                topic=topic,
-                cam_id=cam_id,
-                payload=payload,
-                is_system=is_system,
-                value=value,
-            )
-        else:
-            self._mqtt_log_non_motion(topic=topic, cam_id=cam_id, sensor_key=sensor_key, value=value, payload=payload)
+            if sensor_key == SENSOR_MOTION_NAME.lower():
+                await self._mqtt_handle_motion_message(
+                    topic=topic,
+                    cam_id=cam_id,
+                    payload=payload,
+                    is_system=is_system,
+                    value=value,
+                )
+            else:
+                self._mqtt_log_non_motion(topic=topic, cam_id=cam_id, sensor_key=sensor_key, value=value, payload=payload)
     
         if is_system and ("profile" in payload or "schedule" in payload):
             await self.async_schedule_refresh()
@@ -546,16 +548,19 @@ class BlueIrisDataUpdateCoordinator(DataUpdateCoordinator[BlueIrisData]):
         return event_type_l, trigger_u
     
     @staticmethod
-    def _mqtt_resolve_sensor_key(event_type_l: str) -> tuple[str, bool]:
-        """Resolve payload type -> internal sensor key; returns (sensor_key, is_motion)."""
-        is_motion = str(event_type_l).startswith("motion")
-        if is_motion:
-            return SENSOR_MOTION_NAME.lower(), True
+    def _mqtt_resolve_sensor_keys(event_type_l: str) -> list[str]:
+        """Resolve payload type -> internal sensor keys, one per trigger source listed.
     
-        sensor_key = str(MQTT_TYPE_TO_SENSOR_KEY.get(event_type_l, "")).strip().lower()
-        if not sensor_key:
-            return "", False
-        return sensor_key, False
+        Entries that aren't a source, such as "Zone A", are skipped.
+        """
+        keys: list[str] = []
+        for source in (part.strip() for part in event_type_l.split(",")):
+            if source.startswith("motion"):
+                source = "motion"
+            key = MQTT_TYPE_TO_SENSOR_KEY.get(source, "").lower()
+            if key and key not in keys:
+                keys.append(key)
+        return keys
     
     @staticmethod
     def _mqtt_trigger_to_bool(trigger_u: str) -> bool | None:

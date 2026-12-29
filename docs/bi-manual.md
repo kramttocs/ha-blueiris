@@ -139,7 +139,7 @@ Example:
     Topic - BlueIris/&SERVER/&CAM/Status
     Payload - { "type": "&TYPE", "trigger": "ON", "memo": "&MEMO" }
 
-  `&TYPE`   Determines Motion, DIO, External, or Audio
+  `&TYPE`   What triggered the alert: one or more of Motion, ONVIF, DIO, External, Audio
   
   `&MEMO`   Used for AI labels such as Person, Animal, or Vehicle
 
