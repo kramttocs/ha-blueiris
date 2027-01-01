@@ -21,6 +21,8 @@ _SENSORS = {
     "dio": SENSOR_DIO_NAME,
     "external": SENSOR_EXTERNAL_NAME,
 }
+# Motion by another name: the camera's own detection, and Blue Iris's object tracker.
+_SEEN_BY_THE_CAMERA = ("onvif", "ai")
 # The sensors of what can trigger a camera.
 _TRIGGERED = (SENSOR_MOTION_NAME, *(sensor for sensor in _SENSORS.values() if sensor != SENSOR_CONNECTIVITY_NAME))
 
@@ -46,7 +48,7 @@ def sensor_change(payload: dict[str, Any]) -> tuple[list[str], bool] | None:
     """
     kinds = [kind.strip().lower() for kind in str(payload.get("type")).split(",")]
     sensors = [sensor for kind, sensor in _SENSORS.items() if kind in kinds]
-    if any(kind.startswith("motion") for kind in kinds):
+    if any(kind.startswith("motion") or kind in _SEEN_BY_THE_CAMERA for kind in kinds):
         sensors.append(SENSOR_MOTION_NAME)
     trigger = str(payload.get("trigger")).strip().upper()
     if trigger == "OFF":

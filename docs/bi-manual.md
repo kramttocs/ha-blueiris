@@ -148,7 +148,8 @@ Example:
     Payload - { "type": "&TYPE", "trigger": "ON", "memo": "&MEMO" }
 
   `&TYPE`   What triggered the camera: Motion, DIO, External or Audio, or several at once (`External,Motion,Zone A`).
-  Each turns on its own sensor
+  Each turns on its own sensor. ONVIF (the camera's own detection) and AI (Blue Iris's object tracker) count as motion;
+  a trigger by another camera (Group) turns on none
   
   `&MEMO`   Used for AI labels such as Person, Animal, or Vehicle
 

@@ -267,6 +267,8 @@ is affected and what to do.
   read nothing of such a message: the detection was missing, with its Motion Event and any notification, and Motion, External
   and Alerts could stay on for hours. Now each named source turns its own sensor on, and the end of the trigger turns off all
   of them.
+  - What the camera itself detects (`ONVIF`) or Blue Iris's object tracker (`AI`) counts as motion, also without motion beside
+    it. Such alerts were ignored ([issue 49](https://github.com/kramttocs/ha-blueiris/issues/49)).
   - Motion that starts while something else has already triggered the camera is reported only with two settings in Blue Iris:
     see the tip under "Cameras" in [docs/bi-manual.md](https://github.com/kramttocs/ha-blueiris/blob/main/docs/bi-manual.md).
 - With debug logging on, the log also names an MQTT message that changes no sensor, with its type, and each command sent to
